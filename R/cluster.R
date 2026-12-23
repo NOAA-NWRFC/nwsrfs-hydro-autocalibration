@@ -1,12 +1,8 @@
-# Worker cluster construction, shared by the EDDS optimizer in wrappers.R and
+# Worker cluster construction, shared by the EDDS optimizer in R/wrappers.R and
 # the cross validation bootstrap in cv-plots.R.
 #
-# Written by Cameron Bracken and Geoffrey Walters (2025)
+# Written by Cameron Bracken and Geoffrey Walters (2025-2026)
 # Please see the LICENSE file for license information
-
-box::use(
-  parallel[makeCluster]
-)
 
 #' Build the worker cluster.
 #'
@@ -19,17 +15,34 @@ box::use(
 #' the calibration with it. Starting the workers one at a time avoids that. The
 #' extra cost is roughly a second at the start of a run that takes hours.
 #'
+#' Set `type = "PSOCK"` or environment variable `NWSRFS_CLUSTER_TYPE=PSOCK` to
+#' exercise the Windows backend on Linux or macOS.
+#'
 #' @param n_cores number of workers to start
-#' @param type cluster type, defaults to the right one for the platform. Only
-#'   set it to check the PSOCK path on a machine that would otherwise fork.
-#' @export
+#' @param type cluster type, defaults to `NWSRFS_CLUSTER_TYPE` if set, otherwise
+#'   the platform default (`"PSOCK"` on Windows, `"FORK"` on Unix).
 make_worker_cluster <- function(n_cores, type = NULL) {
   if (is.null(type)) {
-    type <- if (.Platform$OS.type == "windows") "PSOCK" else "FORK"
-  }
-  if (identical(type, "PSOCK")) {
-    makeCluster(n_cores, type = "PSOCK", setup_strategy = "sequential")
+    env_type <- Sys.getenv("NWSRFS_CLUSTER_TYPE", unset = "")
+    if (nzchar(env_type)) {
+      type <- toupper(trimws(env_type))
+    } else {
+      type <- if (.Platform$OS.type == "windows") "PSOCK" else "FORK"
+    }
   } else {
-    makeCluster(n_cores, type = type)
+    type <- toupper(trimws(type))
+  }
+
+  if (!type %in% c("FORK", "PSOCK")) {
+    stop("Cluster type must be 'FORK' or 'PSOCK', got: ", type, call. = FALSE)
+  }
+  if (identical(type, "FORK") && .Platform$OS.type == "windows") {
+    stop("Windows does not support FORK clusters; use PSOCK", call. = FALSE)
+  }
+
+  if (identical(type, "PSOCK")) {
+    parallel::makeCluster(n_cores, type = "PSOCK", setup_strategy = "sequential")
+  } else {
+    parallel::makeCluster(n_cores, type = type)
   }
 }
