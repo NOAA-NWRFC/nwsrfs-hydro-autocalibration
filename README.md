@@ -2,295 +2,287 @@
 
 [![CI](https://github.com/NOAA-NWRFC/nwsrfs-hydro-autocalibration/actions/workflows/ci.yml/badge.svg)](https://github.com/NOAA-NWRFC/nwsrfs-hydro-autocalibration/actions/workflows/ci.yml)
 
-## Description
-This repository contains a version of the Northwest River Forecast Center (NWRFC) autocalibration tool for parameterizing the National Weather Service River Forecast System (NWSRFS) models using an evolving dynamically dimensioned search (EDDS). NWSRFS, originally developed in the late 1970s, remains a core component of the NWS Community Hydrologic Prediction System (CHPS).  This framework supports simultaneous calibration of a suite of NWSRFS models across multiple zones, including: SAC-SMA, SNOW-17, Unit Hydrograph, LAG-K, CHANLOSS, and CONS_USE.  See the [NWSRFS documentation](https://www.weather.gov/owp/oh_hrl_nwsrfs_users_manual_htm_xrfsdocpdf) for more detail on each individual model.
+> **Maintenance and Archival Status:** This repository is being prepared for an archival, maintenance-free state. The scripts remain functional as a standalone reference implementation of the NWRFC autocalibration workflow, while ongoing model and calibration development is moving into the R and Python model packages in [NOAA-NWRFC/nwsrfs-hydro-models](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models):
+>
+> - **R (`nwsrfsr`):** [CRAN](https://cran.r-project.org/web/packages/nwsrfsr/index.html) | [GitHub source](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfsr) | [Documentation](https://noaa-nwrfc.github.io/nwsrfs-hydro-models/r/)
+> - **Python (`nwsrfspy`):** [GitHub source](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfspy)
+>
+> See [ARCHIVAL_NOTES.md](ARCHIVAL_NOTES.md) for a detailed record of the dependency reduction, bug fixes, optimizations, plotting backend comparison, and validation performed for the archival release.
 
-**Language:** R  
-**Package Dependency:** nwsrfsr ([CRAN](https://cran.r-project.org/web/packages/nwsrfsr/index.html) / [GitHub](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/nwsrfs_r))
+## Description
+
+This repository contains the Northwest River Forecast Center (NWRFC) autocalibration tool for parameterizing National Weather Service River Forecast System (NWSRFS) models using an evolving dynamically dimensioned search (EDDS). NWSRFS, originally developed in the late 1970s, remains a core component of the NWS Community Hydrologic Prediction System (CHPS). This framework supports simultaneous calibration of a suite of NWSRFS models across multiple zones, including SAC-SMA, SNOW-17, Unit Hydrograph, LAG-K, CHANLOSS, and CONS_USE. See the [NWSRFS documentation](https://www.weather.gov/owp/oh_hrl_nwsrfs_users_manual_htm_xrfsdocpdf) for details on each model.
+
+- **Language:** R
+- **Direct Dependencies:** `nwsrfsr` (Apache 2.0), `data.table` (MPL-2.0), and optional `ggplot2` (MIT; not required when using `--plot_backend base`). Zero tidyverse and zero GPL dependencies.
 
 ## Installation
 
-1. Install [R](http://r-project.org) (version 4.6.1 or later). Nothing else is required, no compiler and no system libraries.
+### Option 1: Reproducible `renv` environment (recommended today)
 
-2. Set up the auto calibration scripts and the environment
+1. Install [R](https://www.r-project.org/) (version 4.6.2 matches `renv.lock`, though R >= 4.1.0 works with Option 2). No compiler or system libraries are required when precompiled binaries are available.
+
+2. Clone the repository and restore the pinned environment (20 packages total, all Apache 2.0 / MPL-2.0 / MIT):
 
 ```bash
-    # get repo with auto-calibration scripts
-    # sample data is in the repo already, but is also archived on zenodo
-    # https://doi.org/10.5281/zenodo.18829935
-    git clone https://github.com/NOAA-NWRFC/nwsrfs-hydro-autocalibration.git
-    cd nwsrfs-hydro-autocalibration
-    # set up the environment
-    Rscript -e "renv::restore()"
-    # now you are ready to run the workflow below
+# Sample data is included in the repo and archived on Zenodo:
+# https://doi.org/10.5281/zenodo.18829935
+git clone https://github.com/NOAA-NWRFC/nwsrfs-hydro-autocalibration.git
+cd nwsrfs-hydro-autocalibration
+Rscript -e "renv::restore()"
 ```
 
-`renv::restore()` installs the exact package versions recorded in `renv.lock` into
-a project-local library, leaving your system R library untouched. 
+`renv::restore()` installs the exact package versions recorded in `renv.lock` into a project-local library from [Posit Public Package Manager](https://packagemanager.posit.co), leaving your system R library untouched. The first run bootstraps `renv` automatically.
 
-**NOTES:**
+### Option 2: Direct CRAN install (long-term fallback)
+
+Because this repository is unmaintained after archival, future R versions may outlive the `renv.lock` binary snapshot. If `renv::restore()` cannot find binaries on a newer R release, install the three direct packages directly from CRAN and run scripts with `Rscript --vanilla` (or remove `.Rprofile`):
+
+```r
+# Full workflow (ggplot2 plotting backend, default)
+install.packages(c("nwsrfsr", "data.table", "ggplot2"))
+
+# Minimal 2-package workflow (with --plot_backend base)
+install.packages(c("nwsrfsr", "data.table"))
+```
+
+**Notes:**
 
 - The code has been tested only with a 6-hour timestep. Use with other timesteps may require additional configuration and validation.
-- Packages install from [Posit Public Package Manager](https://packagemanager.posit.co), which serves precompiled binaries for macOS, Windows, and common Linux distributions, so the restore takes a minute or two rather than compiling from source. The first run bootstraps `renv` itself; there is no need to install it beforehand.
+- All scripts resolve `R/` modules relative to their own file location, so they can be invoked from any working directory on Linux, macOS, and Windows.
 
 ## Example Calibrations
-There are five basin directories included in this repo that serve as examples which utilize all the features of the auto calibration tool.
 
-**Example Basins**
-| NWSLI ID  |  Name | USGS # | Zones | Description |
-|--------|-------|-------|-------|-------------|
-| FSSO3  | Nehalem at Foss, OR|14301000 |1     | Rain-dominated (CAMELS) |
-| SAKW1  | Sauk nr Sauk, WA|12189500 |2     |  Rain/Snow-dominated, LAG-K example (CAMELS)|
-| SFLN2  | Salmon Falls nr San Jacinto, NV|13105000 |2     | Arrid basin, CONS_USE and CHANLOSS example |
-| WCHW1  | Sauk ab White Chuck, WA|12186000|2     | Rain/Snow-dominated, routing reach to SAKW1 (CAMELS) |
-| WGCM8  | MF Flathead nr W Glacier, MT|12358500 |2     | Snow-dominated (CAMELS) |
+Five basin directories are included under `runs/` to exercise all features of the autocalibration tool.
 
-*supporting files are stored in the `runs/` directory in the repo
+| NWSLI ID | Name | USGS # | Zones | Description |
+| --- | --- | --- | --- | --- |
+| FSSO3 | Nehalem at Foss, OR | 14301000 | 1 | Rain-dominated (CAMELS) |
+| SAKW1 | Sauk nr Sauk, WA | 12189500 | 2 | Rain/Snow-dominated, LAG-K example (CAMELS) |
+| SFLN2 | Salmon Falls nr San Jacinto, NV | 13105000 | 2 | Arid basin, CONS_USE and CHANLOSS example |
+| WCHW1 | Sauk ab White Chuck, WA | 12186000 | 2 | Rain/Snow-dominated, routing reach to SAKW1 (CAMELS) |
+| WGCM8 | MF Flathead nr W Glacier, MT | 12358500 | 2 | Snow-dominated (CAMELS) |
 
-**Archived sample Data**: [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18829935.svg)](https://doi.org/10.5281/zenodo.18829935)
+**Archived Sample Data:** [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18829935.svg)](https://doi.org/10.5281/zenodo.18829935)
 
-Input data for the example basins is archived on Zenodo for reproducibility. 
+### Example Workflow
 
+Complete at least 4 cross-validation folds in addition to the period-of-record run to evaluate calibration stability. On Windows, invoke scripts with `Rscript` (for example, `Rscript run-controller.R ...`).
 
-### Example Workflow 
- We recommend that you complete at least 4 cross validation runs in addition to the full period of record run to evaluate the calibration for any potential issues.
- 
- ```bash
-    # period of record run
-    ./run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8
+```bash
+# Period of record run
+Rscript run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8
 
-    # cross validation
-    ./run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8 --cvfold 1
-    ./run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8 --cvfold 2
-    ./run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8 --cvfold 3
-    ./run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8 --cvfold 4
+# Cross-validation folds
+Rscript run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8 --cvfold 1
+Rscript run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8 --cvfold 2
+Rscript run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8 --cvfold 3
+Rscript run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8 --cvfold 4
 
-    # postprocessing
-    ./postprocess.R --dir runs/2zone --basins WGCM8
+# Postprocessing
+Rscript postprocess.R --dir runs/2zone --basins WGCM8
 
-    # cross-validation
-    ./cv-plots.R --dir runs/2zone --basins WGCM8
+# Cross-validation summary plots
+Rscript cv-plots.R --dir runs/2zone --basins WGCM8
 ```
 
-Any of the example basins could be swapped into this same workflow.
+Any of the example basins can be substituted into the same workflow. Pass `--seed <int>` to `run-controller.R` or `cv-plots.R` for deterministic replay, and pass `--plot_backend base` to evaluate the pure base-R plotting backend without `ggplot2`.
 
 ## Repository Layout
 
-The three scripts you run directly live at the top level. Shared functions live in `R/`.
+The three workflow scripts live at the top level, shared modules live in `R/`, and automated tests live in `tests/`.
 
-```
-run-controller.R        # 1. calibrate
-postprocess.R           # 2. simulate and plot the calibrated parameters
-cv-plots.R              # 3. summarize cross validation
-test-parallel.R         # check the parallel backend on this platform
+```text
+run-controller.R        # 1. calibrate parameters via EDDS
+postprocess.R           # 2. simulate, export tables, and plot optimal runs
+cv-plots.R              # 3. compare CV folds against POR stationary bootstrap
+test-parallel.R         # check FORK / PSOCK worker cluster startup and RNG streams
+ARCHIVAL_NOTES.md       # record of archival refactoring, benchmarks, and validation
 R/
-  ├── wrappers.R        # model wrappers and the EDDS optimizer
-  ├── cluster.R         # worker cluster setup, shared by the optimizer and cv-plots.R
-  ├── obj_fun.R         # objective functions, edit this to add your own
-  ├── metrics.R         # goodness-of-fit metrics
-  └── test-metrics.R    # optional check of metrics.R against reference implementation (hydroGOF)
-runs/                   # basin input data and calibration output
+  ├── cli.R             # base-R CLI parser, path helpers, core resolver, NA fills
+  ├── cluster.R         # worker cluster setup (FORK on Unix, sequential PSOCK on Windows)
+  ├── cv_metrics.R      # CV summaries and sufficient-statistics stationary bootstrap
+  ├── metrics.R         # goodness-of-fit metrics (from published primary formulas)
+  ├── obj_fun.R         # objective functions (edit this to add your own)
+  ├── plots.R           # dual plotting backends (ggplot2 default, base R alternative)
+  ├── wrappers.R        # pre-indexed model wrapper, EDDS, and clean-room DDS
+  └── test-metrics.R    # optional validation of R/metrics.R against hydroGOF
+tests/
+  ├── run-tests.R       # standalone test suite runner (zero test framework deps)
+  ├── legacy_dds.R      # preserved pre-archival dds()/ep_dds() for parity testing
+  └── test-*.R          # CLI, metrics, obj_fun, optimizer, postprocess, CV, cwd tests
+runs/                   # basin input data and (ignored) calibration output
 ```
 
 ## Required Calibration Directory Structure
 
-Refer to the example basins in the `runs/` directory for the expected directory structure and file formats.
+Refer to the example basins under `runs/` for the expected directory structure and CSV formats.
 
-```
+```text
 [LID]/
   ├── flow_daily_[LID].csv             # Daily average flow observations (optional)
   ├── flow_instantaneous_[LID].csv     # Instantaneous flow observations (optional)
   ├── forcing_por_[LID]-[zone #].csv   # Forcing data for each zone (MAP, MAT, PTPS)
-  ├── pars_default.csv                 # Default parameter file (-99 indicates the parameter will be optimized)
-  ├── pars_limits.csv                  # Upper/lower limits for parameters that are optimized
-  ├── [optional files...]
+  ├── pars_default.csv                 # Default parameter file (-99 marks optimized parameters)
+  ├── pars_limits.csv                  # Upper/lower limits for optimized parameters
+  └── [optional files...]
 ```
 
 **Optional Files:**
-- `forcing_validation_cv_[fold #]_[LID]-[zone #].csv`: Forcing data for cross-validation folds. Note that the data for each cross validation fold must be created manually by subsetting your data, but any number of folds is possible. as long as they split the data into even groups. 
-- `upflow_[RR LID].csv`: Upstream flow data for routing reach (LAG-K model). A reach may have more than one routed upstream flow input. 
+
+- `forcing_validation_cv_[fold #]_[LID]-[zone #].csv`: Forcing data for cross-validation folds. Create folds by subsetting the POR forcing into even groups; any number of folds is supported.
+- `upflow_[RR LID].csv`: Upstream flow data for a routing reach (LAG-K model). Multiple upstream routed inputs are supported.
 
 **Notes:**
-- `LID`: 5-character basin ID (e.g., `FSSO3`). Note that this is an arbitrary basin identification code, you may swap in any unique 5 character alphanumeric identifier. 
-- `zone #`: Numeric zone ID (at least one required)
-- `fold #`: Numeric ID for cross-validation fold, starting at 1. 
-- `RR LID`: Upstream reach LID (e.g., `WCHW1` for LAG-K optimization)
-- Need at least one daily or instanteous flow file for autocalibration 
+
+- `LID`: 5-character alphanumeric basin ID (for example, `FSSO3`).
+- `zone #`: Numeric zone ID (at least one required unless calibrating a routing-only reach).
+- `fold #`: Numeric cross-validation fold ID starting at 1.
+- `RR LID`: Upstream reach LID (for example, `WCHW1` routed into `SAKW1`).
+- At least one daily or instantaneous observed flow file is required.
 
 ## Autocalibration Steps
 
 ### 1. `run-controller.R`
 
-The `run-controller.R` script is run to create an optimized parameter file (`pars_optimal.csv`).  
+Calibrates model parameters and writes `pars_optimal.csv`, optimization traces, run metadata, and convergence plots.
 
-    usage: run-controller.R [--] [--help] [--por] [--overwrite] [--lite]
-          [--dir DIR] [--basin BASIN] [--objfun OBJFUN] [--optimizer
-          OPTIMIZER] [--cvfold CVFOLD] [--num_cores NUM_CORES]
-          [--iterations ITERATIONS]
+```text
+usage: run-controller.R [--help] [--por] [--overwrite] [--lite]
+       [--dir DIR] [--basin BASIN] [--objfun OBJFUN] [--cvfold CVFOLD]
+       [--num_cores NUM_CORES] [--iterations ITERATIONS] [--seed SEED]
+       [--plot_backend PLOT_BACKEND]
 
-    Auto-calibration run controller
+flags:
+  -h, --help            show this help message and exit
+  -p, --por             Do a period of record run [default]
+  -ov, --overwrite      Don't create new results dir, overwrite the first existing one (_01)
+  -l, --lite            Testing run with 1/2 the total optimizer iterations (2500)
 
-    flags:
-      -h, --help        show this help message and exit
-      -p, --por         Do a period of record run [default]
-      -ov, --overwrite  Don't create new results dir, overwrite the first exising one
-      -l, --lite        Testing run with 1/2 the total optimizer iteration
-
-    optional arguments:
-      -d, --dir         Input directory path
-      -b, --basin       Basin name
-      -o, --objfun      Objective function name [default: nselognse_NULL]
-      --optimizer       Optimzer to use {edds [default],pso,dds} [default:
-                        edds]
-      -c, --cvfold      CV fold to run (integer 1-4) [default: none]
-      -n, --num_cores   Number of cores to allocate for run, FULL uses all
-                        available cores -2 [default: FULL]
-      -i, --iterations  Override the optimizer iteration count, for smoke
-                        tests only, a calibration this short is not usable
-                        [default: none]
-
+optional arguments:
+  -d, --dir             Input directory path [default: none]
+  -b, --basin           Basin name [default: none]
+  -o, --objfun          Objective function name [default: nselognse_NULL]
+  -c, --cvfold          CV fold to run (integer 1-4) [default: none]
+  -n, --num_cores       Number of cores to allocate for run, FULL uses all available cores - 2 [default: FULL]
+  -i, --iterations      Override optimizer iteration count (for smoke tests only; not a usable calibration) [default: none]
+  -s, --seed            Integer RNG seed for reproducible runs (default: random integer logged in run_settings.txt) [default: none]
+  --plot_backend        Plotting backend: ggplot2 or base [default: ggplot2]
+```
 
 **Example:**
+
 ```bash
-./run-controller.R --dir runs/1zone --objfun kge_NULL --basin FSSO3
+Rscript run-controller.R --dir runs/1zone --objfun kge_NULL --basin FSSO3 --seed 42
 ```
 
 **Notes:**
 
-- The script can only calibrate one basin at a time, although multiple can be done manually by utilizing only a portion of avaiable cores (`--num_cores #`) and running multiple scripts simultaneously (i.e. poor man's parallelization).
-- Multiple runs can use the same input directory; results are placed in squentially numbered output directories, `results_por_01`, `results_por_02`, etc.
-- For cross validation runs: use `--cvfold [#]`. The cross validation fold number must have a corresponding forcing file in the basin directory.  See [Required Directory Structure](#required-directory-structure) section for more information on the cross validation forcing file.
-- Light run (half the number of optimizer iterations): use `--lite`. Note that this will take less real time to run but may result in a lower quality parameter set. 
-- To overwrite last results directory, i.e. don't increment the output directory: use `--overwrite` (ignored if no results exist).
-- To control number of utilized CPU cores: `--cores [#]` or `--cores FULL` (uses all available minus 2).
-- The number of iterations is 5000, or 2500 for a lite run, chosen from extensive testing of how many iterations produce stable parameter sets. Do not lower it for real work. `--iterations` exists only so the continuous integration tests can drive the full pipeline in seconds, and a run that short will not converge. Note that it is still important to manage equally viable parameter sets (i.e. equifinal solutions) by setting appropriate ranges for optimized parameter sets. This is particularly important for multi zone basins. 
-- Increasing the number of cores used will not speed up the calibration but may make the calibration converge faster or come to a better overall solution. 
-- The optimizer supports calibration with daily average, instantaneous, or both flow types.
+- One basin is calibrated per invocation. Multiple basins can run concurrently by passing `--num_cores <#>` to each process.
+- Repeated runs write to sequentially numbered output directories (`results_por_01`, `results_por_02`, ...).
+- `--overwrite` (or `-ov`) overwrites the first existing results directory (`_01`) instead of incrementing.
+- `--seed <int>` sets deterministic, independent L'Ecuyer-CMRG streams across the master and all worker processes (matching `--seed` and `--num_cores` replays the exact run across FORK and PSOCK). When omitted, a random integer seed is generated and logged in `run_settings.txt` so any run can be replayed afterward.
+- Standard calibration uses 5,000 iterations (2,500 with `--lite`). `--iterations` exists only for smoke testing and will not produce a converged calibration.
+- Increasing `--num_cores` explores more candidate trajectories per check-in rather than reducing wall time linearly.
 
 #### Objective Function Argument (`--objfun`)
 
-**Objective Function Naming Convention:**  
-Format: `<daily_metric>_<instant_metric>`  
-Default: `nselognse_NULL`
+Format: `<daily_metric>_<instant_metric>` (default: `nselognse_NULL`).
 
-**Available Objective Functions:**
-| <daily_metric>_<instant_metric> | Additional Options|
-|----------------------------|---------------------------------|
-| nselognse_NULL             | lognse_r2                       |
-| nsenpbias_NULL             | kgelf_kge                       |
-| kge_NULL                   | lognse_npbias95th              |
-| NULL_nselognse             | kge_npbias2000q                |
-| NULL_kge                   | npbias050607m_kge              |
-| lognse_nse                 | nse.25wlognse.75w_npbias99th   |
-| lognse_kge                 | lognse.4W_nse1112010203m.6W    |
+| `<daily_metric>_<instant_metric>` | Additional Options |
+| --- | --- |
+| `nselognse_NULL` | `lognse_r2` |
+| `nsenpbias_NULL` | `kgelf_kge` |
+| `kge_NULL` | `lognse_npbias95th` |
+| `NULL_nselognse` | `kge_npbias2000q` |
+| `NULL_kge` | `npbias050607m_kge` |
+| `lognse_nse` | `nse.25wlognse.75w_npbias99th` |
+| `lognse_kge` | `lognse.4W_nse1112010203m.6W` |
 
-To create a custom objective function, edit the [R/obj_fun.R](https://github.com/NOAA-NWRFC/nwsrfs-hydro-autocalibration/blob/main/R/obj_fun.R) file and add your own function.
+To define a custom objective function, add a `<name>_obj(results_daily, results_inst)` function to [R/obj_fun.R](R/obj_fun.R). Omit the trailing `_obj` suffix when passing `--objfun`.
 
-**Notes:**
-1. Do not include `_obj` portion of function name in argument.
-2. Functions must accept `results_daily`, `results_inst` as inputs.
-3. Selection of objective function should consider availability of daily and instanteous flow observations.
-4. Errors in custom functions should produce descriptive messages when running `run-controller.R` starting with  
-   `"Objective Function had the following error, exiting:"`
-5.   The [R/obj_fun.R](https://github.com/NOAA-NWRFC/nwsrfs-hydro-autocalibration/blob/main/R/obj_fun.R) file includes additional guidance.
- 
 ### 2. `postprocess.R`
 
-Once `run-controller.R` has been ran and the `pars_optimal.csv` file has been created in a run directory, `postprocess.R` can be run to create simulation timeseries csv files and other supporting tables.  Data files are output into `<dir>/<basin>/<run>` and plots are output into `<dir>/<basin>/<run>/plots`.
+Simulates calibrated parameters (`pars_optimal.csv`) to generate timeseries CSVs, state tables, ADC/UH/LAG-K tables, and diagnostic plots under `<dir>/<basin>/<run>/plots` (and `plots_valid` for CV runs).
 
-    usage: postprocess.R  [--] [--help] [--dir DIR] [--basins BASINS] 
-          [--run RUN]
+```text
+usage: postprocess.R [--help] [--dir DIR] [--basins BASINS ...]
+       [--run RUN ...] [--plot_backend PLOT_BACKEND]
 
-    Auto-calibration postprocessor
-
-    flags:
-      -h, --help        show this help message and exit
-
-    optional arguments:
-      -d, --dir         Input directory path containing basin directories
-      -b, --basins      Basins to run
-      -r, --run         Output directories to postprocess
-
-**Example:**
-```bash
-./postprocess.R --dir runs/2zone --basins SFLN2 --run results_cv_3_01
+optional arguments:
+  -d, --dir             Input directory path containing basin directories [default: none]
+  -b, --basins          Basins to run [default: none]
+  -r, --run             Output directories to postprocess [default: none]
+  --plot_backend        Plotting backend: ggplot2 or base [default: ggplot2]
 ```
 
-**Notes:**
-- The script processes all completed runs for all basins in the `--dir` path by default unless `--basins` or `--run` is specified.
+**Example:**
+
+```bash
+Rscript postprocess.R --dir runs/2zone --basins SFLN2 --run results_cv_3_01
+```
+
+If `--basins` or `--run` is omitted, all completed runs for all basins under `--dir` are processed.
 
 ### 3. `cv-plots.R`
 
-`cv-plots.R`, generates plots comparing CV metrics with results from a stationary bootstrap of the POR run. Plots are output into `<dir>/cv_plots`.
+Compares CV validation metrics against a stationary bootstrap of the best POR run and writes `<basin>_CV_Plot.png` into `<dir>/cv_plots`.
 
-    usage: cv-plot.R  [--] [--help] [--cleanup] [--dir DIR]
-          [--basins BASINS] 
+```text
+usage: cv-plots.R [--help] [--cleanup] [--dir DIR] [--basins BASINS ...]
+       [--num_cores NUM_CORES] [--n_boot N_BOOT] [--seed SEED]
+       [--plot_backend PLOT_BACKEND]
 
-    Creates CV Plots
+flags:
+  -h, --help            show this help message and exit
+  -c, --cleanup         Delete results directories that are not selected as best for CV analysis
 
-    flags:
-      -h, --help        show this help message and exit
-      -c, --cleanup     Option to delete results directories which are not 
-                        used for CV analysis
-                        
-    optional arguments:
-      -d, --dir         Input directory path containing basin directories
-      -b, --basins      Basins to run
-
+optional arguments:
+  -d, --dir             Input directory path containing basin directories [default: none]
+  -b, --basins          Basins to run [default: none]
+  -n, --num_cores       Number of worker cores (integer or FULL; FULL caps at 8) [default: FULL]
+  --n_boot              Total stationary bootstrap iterations split across workers [default: 8000]
+  -s, --seed            Integer RNG seed for reproducible bootstrap draws (default: random integer) [default: none]
+  --plot_backend        Plotting backend: ggplot2 or base [default: ggplot2]
+```
 
 **Example:**
+
 ```bash
-./cv-plots.R --dir runs/2zone --basins WGCM8 SAKW1
+Rscript cv-plots.R --dir runs/2zone --basins WGCM8 SAKW1 --seed 42
 ```
 
 **Notes:**
-- When multiple POR or CV runs exist, the runs with the highest KGE score are used to develop the CV plots.
-- If the `--basins` argument is omitted then it runs all available basins. 
-- Bootstrapping draws `x`-year samples from POR (where `x` = average CV fold length).
-  - 8,000 bootstrap iterations performed.
-  
+
+- When multiple POR or CV runs exist for a fold, the run with the highest monthly NKGE sum is selected.
+- Stationary bootstrapping draws `x`-year water-year samples from POR (`x` = rounded mean CV fold length) for a fixed total of `--n_boot` iterations (default 8,000), split evenly across workers so total draws do not vary with core count.
+
 ## Additional Info
 
-#### Help
+### CHANLOSS Model
 
-Use `--help` to view argument options:
-```bash
-./run-controller.R --help
-./postprocess.R --help
-./cv-plots.R --help
-```
-
-#### CHANLOSS Model
-
-- Multiple CHANLOSS models can exist per basin.
-- Overlapping time ranges are averaged.
-- Start/end months can span across years (e.g., Nov–Feb = 11–2).
-- `cl_type` must be 1 or 2:
-  - 1: VARP adjustment (multiplier on simulation)
-  - 2: VARC adjustment (subtracted from simulation)
+- Multiple CHANLOSS models can exist per basin; overlapping time ranges are averaged.
+- Start/end months can span across calendar years (for example, Nov–Feb = `11`–`2`).
+- `cl_type` must be `1` (VARP multiplier) or `2` (VARC subtraction).
 
 ### Forcings
 
-Each zone requires:
-- MAP: Mean Areal Precipitation
-- MAT: Mean Areal Temperature
-- PTPS: % Precipitation as Snow
+Each zone requires MAP (Mean Areal Precipitation), MAT (Mean Areal Temperature), and PTPS (% Precipitation as Snow).
 
-**Note:** Forcing data is **end of timestep**; simulated flow is **start of timestep**. Observational time series may need shifting forward/back one timestep to comply with this requirement. 
+Forcing data is **end of timestep**; simulated flow is **start of timestep**. Observational time series may need shifting by one timestep to match.
 
 ### AdjustQ
 
-For LAG-K calibration, upstream flows are derived using [AdjustQ](https://publicwiki.deltares.nl/display/FEWSDOC/AdjustQ).  
-
-See [nwsrfs-hydro-models](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models) for equivalent [R](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/nwsrfs_r) or [Python](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/nwsrfs_py) utility as part of their respective packages.
+For LAG-K calibration, upstream flows are derived using [AdjustQ](https://publicwiki.deltares.nl/display/FEWSDOC/AdjustQ). Equivalent utilities live in the [nwsrfsr](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfsr) (R) and [nwsrfspy](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfspy) (Python) packages under [NOAA-NWRFC/nwsrfs-hydro-models](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models).
 
 ### Forcing Climatological Corrections
 
-In the NWRFC autocalibration scheme, mid-month climatological adjustment factors are optimized independently for each forcing variable—precipitation, temperature, precipitation typing, and potential evaporation.  To disable climatological corrections for MAT, MAP, PTPS, or PET:
+To disable climatological adjustments for MAT, MAP, PTPS, or PET:
 
-1. Remove any related lines in `pars_limits.csv` (e.g., `mat_shift_[LID]`)
-2.  Set the following in pars_default.csv for each variable:
-```
+1. Remove the corresponding lines in `pars_limits.csv` (for example, `mat_shift_[LID]`).
+2. Set the following values in `pars_default.csv`:
+
+```text
 [forcing]_scale = 1
 [forcing]_p_redist = 0
 [forcing]_std = 10
@@ -299,72 +291,50 @@ In the NWRFC autocalibration scheme, mid-month climatological adjustment factors
 
 ### Goodness of Fit Metrics
 
-`R/metrics.R` implements the goodness-of-fit metrics from the published formulas
-cited in its header, so the calibration has no external metrics dependency. 
-Run the script below to test them against a reference implementation,
-the [hydroGOF](https://cran.r-project.org/package=hydroGOF) package.
-
+[R/metrics.R](R/metrics.R) implements all goodness-of-fit metrics directly from the published primary literature cited in its header, avoiding external GPL dependencies. Validate them against [hydroGOF](https://cran.r-project.org/package=hydroGOF) with:
 
 ```bash
-    Rscript -e "install.packages('hydroGOF')"
-    ./R/test-metrics.R
+Rscript -e "renv::install('hydroGOF')"
+Rscript R/test-metrics.R
 ```
 
 ## Testing
 
-The optimizer spreads its objective function evaluations across a cluster of
-worker processes, and cv-plots.R builds a second cluster for its bootstrap. Both
-get their cluster from `R/cluster.R`, which uses FORK on Linux and macOS and
-PSOCK on Windows. A PSOCK worker starts from an empty session, so everything it
-needs has to be loaded on the worker explicitly, and that is where the two
-backends diverge in practice.
-
-`test-parallel.R` checks that layer on its own: the right cluster type for the
-platform, workers that can load the local `box` modules and the compiled
-`nwsrfsr` package, and a distinct L'Ecuyer-CMRG stream on each worker.
+Three test entry points cover the parallel backend, unit/integration regressions, and metric validation:
 
 ```bash
-    ./test-parallel.R           # the backend this platform would use
-    ./test-parallel.R PSOCK     # force the Windows backend anywhere
+Rscript test-parallel.R         # platform default cluster backend (FORK on Unix, PSOCK on Windows)
+Rscript test-parallel.R PSOCK   # force the Windows PSOCK backend on any OS
+Rscript tests/run-tests.R       # full unit, parity, determinism, cwd, and dual plot-backend suite
+Rscript R/test-metrics.R        # optional 345-check numerical comparison against hydroGOF
 ```
 
-The GitHub Actions workflow in `.github/workflows/ci.yml` runs on Linux, macOS,
-and Windows for every push and pull request. On each it runs `test-parallel.R`
-under both backends, then drives the whole pipeline, calibration through
-postprocessing through cross validation plots, on a one zone basin, a basin with
-a consumptive use zone, and a basin routing an upstream point through LAG-K. It
-passes `--iterations` to keep those runs to a few seconds, which is enough to
-exercise every parallel path but nowhere near enough to calibrate anything. A
-separate job checks `R/metrics.R` against hydroGOF.
+Set `NWSRFS_CLUSTER_TYPE=PSOCK` to exercise the Windows PSOCK code path in `run-controller.R` or `cv-plots.R` on Linux or macOS.
+
+The GitHub Actions workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `test-parallel.R` (default and forced `PSOCK`), `tests/run-tests.R`, and end-to-end smoke calibrations/postprocessing/CV plots (`FSSO3`, `SFLN2`, `SAKW1`, covering both `ggplot2` and `base` plot backends) across Ubuntu, macOS, and Windows, plus a separate `R/test-metrics.R` job against `hydroGOF`.
 
 ## Credits and References
 
-Please cite the following work when using this tool:
+Please cite the following publication when using this tool:
 
-Walters, G., C. Bracken, B. Gillies, et al. 2026. “A Comprehensive Calibration Framework for the Northwest River Forecast Center.” *JAWRA Journal of the American Water Resources Association* 62, no. 2: e70112. [https://doi.org/10.1111/1752-1688.70112](https://doi.org/10.1111/1752-1688.70112)
+Walters, G., C. Bracken, B. Gillies, et al. 2026. "A Comprehensive Calibration Framework for the Northwest River Forecast Center." _JAWRA Journal of the American Water Resources Association_ 62, no. 2: e70112. [https://doi.org/10.1111/1752-1688.70112](https://doi.org/10.1111/1752-1688.70112)
 
-If adapting this code, please credit this repository as the original source. 
+If adapting this code, please credit this repository as the original source.
 
 ## Acknowledgments
 
-The traditional dynamically dimensioned search (DDS) algorithm builds on original code by David Kneis ([david.kneis@tu-dresden.de](mailto:david.kneis@tu-dresden.de)). See: [dds.r GitHub](https://github.com/dkneis/mcu/blob/master/R/dds.r)
+The dynamically dimensioned search (DDS) step in [R/wrappers.R](R/wrappers.R) is a clean-room Apache-2.0 implementation of Equations 1–4 from:
 
-The goodness-of-fit metrics in `R/metrics.R` are implemented from the primary
-literature cited in that file. Mauricio Zambrano-Bigiarini's
-[hydroGOF](https://cran.r-project.org/package=hydroGOF) package collects the same
-body of published metrics and served as the reference implementation these were
-validated against.
+Tolson, B. A., and C. A. Shoemaker. 2007. "Dynamically dimensioned search algorithm for computationally efficient watershed model calibration." _Water Resources Research_ 43, W01413. [https://doi.org/10.1029/2005WR004723](https://doi.org/10.1029/2005WR004723)
+
+The goodness-of-fit metrics in [R/metrics.R](R/metrics.R) are implemented from the primary literature cited in that file and validated numerically against Mauricio Zambrano-Bigiarini's [hydroGOF](https://cran.r-project.org/package=hydroGOF) package.
 
 ## Legal Disclaimer
 
 This is a scientific product and does not represent official communication from NOAA or the U.S. Department of Commerce. All code is provided "as is."
 
 See full disclaimer: [NOAA GitHub Policy](https://github.com/NOAAGov/Information)
- \
- \
- \
+
 <img src="https://www.weather.gov/bundles/templating/images/header/header.png" alt="NWS-NOAA Banner">
 
 [National Oceanographic and Atmospheric Administration](https://www.noaa.gov) | [National Weather Service](https://www.weather.gov/) | [Northwest River Forecast Center](https://www.nwrfc.noaa.gov/rfc/)
-
-

@@ -30,7 +30,7 @@ jobs:
       # three platforms installing binaries rather than compiling.
       - uses: r-lib/actions/setup-r@v2
         with:
-          r-version: '4.6.1'
+          r-version: '4.6.2'
 
       - uses: r-lib/actions/setup-renv@v2
 
@@ -51,40 +51,52 @@ jobs:
         shell: bash
         run: Rscript test-parallel.R PSOCK
 
+      # Unit, regression, parity (clean-room vs legacy DDS, bootstrap suffstats),
+      # --seed determinism (FORK & PSOCK), any-cwd, and dual plotting backend tests.
+      - name: Run archival test suite
+        shell: bash
+        run: Rscript tests/run-tests.R
+
       # Iteration counts here are far below a usable calibration. The point is to
       # drive every parallel path end to end, not to converge on anything.
       - name: Calibrate 1 zone, period of record
         shell: bash
-        run: Rscript run-controller.R --dir runs/1zone --basin FSSO3 --objfun kge_NULL --iterations 100 --num_cores 2 --overwrite
+        run: Rscript run-controller.R --dir runs/1zone --basin FSSO3 --objfun kge_NULL --iterations 100 --num_cores 2 --seed 42 --overwrite
 
       - name: Calibrate 1 zone, cross validation folds
         shell: bash
         run: |
           for fold in 1 2 3 4; do
             Rscript run-controller.R --dir runs/1zone --basin FSSO3 --objfun kge_NULL \
-              --cvfold "$fold" --iterations 100 --num_cores 2 --overwrite
+              --cvfold "$fold" --iterations 100 --num_cores 2 --seed "$((42 + fold))" --overwrite
           done
 
-      - name: Postprocess 1 zone
+      - name: Postprocess 1 zone (ggplot2 backend)
         shell: bash
-        run: Rscript postprocess.R --dir runs/1zone --basins FSSO3
+        run: Rscript postprocess.R --dir runs/1zone --basins FSSO3 --plot_backend ggplot2
 
       # cv-plots.R builds its own cluster and bootstrap, separately from the one
       # in ep_dds, so it needs covering too.
-      - name: Cross validation plots
+      - name: Cross validation plots (ggplot2 and base backends)
         shell: bash
-        run: Rscript cv-plots.R --dir runs/1zone --basins FSSO3
+        run: |
+          Rscript cv-plots.R --dir runs/1zone --basins FSSO3 --num_cores 2 --n_boot 1000 --seed 42 --plot_backend base
+          Rscript cv-plots.R --dir runs/1zone --basins FSSO3 --num_cores 2 --n_boot 1000 --seed 42 --plot_backend ggplot2
 
       # SFLN2 has a consumptive use zone and channel loss, SAKW1 routes an
       # upstream point through lagk. Between them they reach the model paths
       # FSSO3 does not.
       - name: Calibrate 2 zone with consumptive use
         shell: bash
-        run: Rscript run-controller.R --dir runs/2zone --basin SFLN2 --objfun lognse_kge --iterations 100 --num_cores 2 --overwrite
+        run: Rscript run-controller.R --dir runs/2zone --basin SFLN2 --objfun lognse_kge --iterations 100 --num_cores 2 --seed 101 --overwrite --plot_backend base
 
       - name: Calibrate 2 zone with upstream routing
         shell: bash
-        run: Rscript run-controller.R --dir runs/2zone --basin SAKW1 --objfun lognse_kge --iterations 100 --num_cores 2 --overwrite
+        run: Rscript run-controller.R --dir runs/2zone --basin SAKW1 --objfun lognse_kge --iterations 100 --num_cores 2 --seed 102 --overwrite
+
+      - name: Postprocess 2 zone basins
+        shell: bash
+        run: Rscript postprocess.R --dir runs/2zone --basins SFLN2 SAKW1 --plot_backend base
 
       - name: Check the expected outputs exist
         shell: bash
@@ -96,7 +108,9 @@ jobs:
                    runs/1zone/FSSO3/results_cv_4_01/pars_optimal.csv \
                    runs/1zone/cv_plots/FSSO3_CV_Plot.png \
                    runs/2zone/SFLN2/results_por_01/pars_optimal.csv \
-                   runs/2zone/SAKW1/results_por_01/pars_optimal.csv; do
+                   runs/2zone/SFLN2/results_por_01/optimal_consuse_states.csv \
+                   runs/2zone/SAKW1/results_por_01/pars_optimal.csv \
+                   runs/2zone/SAKW1/results_por_01/lagk_tables.csv; do
             if [ ! -s "$f" ]; then echo "missing or empty: $f"; exit 1; fi
             echo "ok: $f"
           done
@@ -122,7 +136,7 @@ jobs:
 
       - uses: r-lib/actions/setup-r@v2
         with:
-          r-version: '4.6.1'
+          r-version: '4.6.2'
 
       - uses: r-lib/actions/setup-renv@v2
 
