@@ -4,21 +4,22 @@ This document records the refactoring, dependency reduction, bug fixes, optimiza
 
 ## 1. Dependency and License Audit
 
-The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to **20 packages** (R 4.6.2, **zero GPL packages** — 100% Apache 2.0, MPL-2.0, and MIT).
+The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to **3 packages** (`nwsrfsr`, `data.table`, and `renv` on R 4.6.2, **zero GPL packages** — 100% Apache 2.0, MPL-2.0, and MIT).
 
 | Removed Direct Dependency | License | Replacement |
 | --- | --- | --- |
 | `argparser` | GPL (>= 3) | Base-R CLI parser in [R/cli.R](R/cli.R) (supports `-ov` alias, `--key=val`, multi-value `nargs`) |
 | `ggthemes` | GPL-2 | Base `grDevices::palette.colors(8, "Okabe-Ito")` in [R/plots.R](R/plots.R) |
+| `ggplot2` (pulled 16 transitive deps) | MIT | Pure base-R plotting (`graphics`, `grDevices`, `stats`) in [R/plots.R](R/plots.R) |
 | `readr` (pulled GPL `bit`, `bit64`, `clipr`) | MIT (+ GPL transitive) | `data.table::fread()` / `fwrite(..., na = "NA", logical01 = FALSE)` |
 | `dplyr`, `tidyr`, `dtplyr`, `tibble` | MIT | Base R and `data.table` |
 | `stringr` | MIT | Base `grep()`, `grepl()`, `gsub()`, `sub()` |
-| `vctrs` (direct import) | MIT | Base-R `fill_na_locf()` / `fill_na_nocb()` in [R/cli.R](R/cli.R) |
-| `rlang` (direct import) | MIT | Base `stats::setNames()` and column renamer in [postprocess.R](postprocess.R) |
+| `vctrs` | MIT | Base-R `fill_na_locf()` / `fill_na_nocb()` in [R/cli.R](R/cli.R) |
+| `rlang` | MIT | Base `stats::setNames()` and column renamer in [postprocess.R](postprocess.R) |
 | `crayon` | MIT | Plain console output (avoids ANSI artifacts in redirected logs and Windows terminals) |
 | `box` | MIT | Base `source()` / `sys.source()` resolved relative to each script's own path |
 
-**Remaining direct dependencies (3):** `nwsrfsr` (Apache 2.0, 0 deps), `data.table` (MPL-2.0, 0 deps), and `ggplot2` (MIT, 16 transitive MIT/Apache deps).
+**Remaining direct dependencies (2):** `nwsrfsr` (Apache 2.0, 0 deps) and `data.table` (MPL-2.0, 0 deps), plus `renv` (MIT) in `renv.lock`.
 
 **Clean-room `dds()` implementation:** Because the historical `dkneis/mcu` repository is no longer on GitHub and David Kneis's packages are typically GPL-licensed, `dds()` in [R/wrappers.R](R/wrappers.R) was rewritten clean-room directly from Tolson & Shoemaker (2007) Equations 1–4 with preallocated trace storage. The previous `dds()` and `ep_dds()` implementations are temporarily preserved in [tests/legacy_dds.R](tests/legacy_dds.R) solely for side-by-side parity testing and can be removed before final archival.
 
@@ -61,8 +62,7 @@ Three hot-loop bottlenecks were refactored while keeping model physics and optim
 | `run-controller.R` `SFLN2` (100 iters, 2 cores) | 10.16 s | 6.11 s | 1.66× |
 | `run-controller.R` `SAKW1` (100 iters, 2 cores) | 8.36 s | 5.45 s | 1.53× |
 | `postprocess.R` `SAKW1` + `SFLN2` | 7.71 s | 6.57 s | 1.17× |
-| `cv-plots.R` `FSSO3` (8,000 draws, `ggplot2`) | 27.14 s | 2.19 s | 12.39× |
-| `cv-plots.R` `FSSO3` (8,000 draws, `base`) | 27.14 s | 1.47 s | 18.42× |
+| `cv-plots.R` `FSSO3` (8,000 draws) | 27.14 s | 1.47 s | 18.42× |
 
 On full 5,000-iteration calibrations, removing the quadratic `rbind.data.frame()` trace growth and repeated full-trace worker serialization provides additional savings beyond the 100-iteration smoke timings above.
 
@@ -90,13 +90,10 @@ The full test suite ([tests/run-tests.R](tests/run-tests.R), 19 tests) and `test
 
 Note on per-call timing: the local source build of `nwsrfsr 1.1.1` ran `fa_nwrfc` (15.0 ms vs 4.4 ms) and `sac_snow_uh` (22.7 ms vs 11.7 ms) slower per call on `FSSO3` than the CRAN `1.0.3` binary, while end-to-end `nwsrfs_run()` and the test suite ran faster on `1.1.1` due to vectorized date parsing.
 
-## 5. Evaluating the Base-R Plotting Backend (`--plot_backend base`)
+## 5. Base-R Plotting and Remaining Optional Cleanup
 
-All 7 figures in [R/plots.R](R/plots.R) support both `--plot_backend ggplot2` (default) and `--plot_backend base`. Because `ggplot2` is loaded lazily only when requested, running with `--plot_backend base` requires **zero `ggplot2`** — verified end-to-end (`run-controller.R`, `postprocess.R`, `cv-plots.R`) in a vanilla R environment containing only `nwsrfsr` and `data.table` (2 packages total, confirming `requireNamespace("ggplot2") == FALSE`).
+All 7 figures in [R/plots.R](R/plots.R) (`objfun_trace.pdf`, `trajectories_best.pdf`, `scatter.pdf`, `annual_hydrographs.pdf`, `daily_cyclical.pdf`, `monthly.pdf`, and `<basin>_CV_Plot.png`) are rendered directly with base R (`graphics`, `grDevices`, `stats`) using the Okabe-Ito palette (`grDevices::palette.colors()`). After side-by-side visual evaluation against the previous `ggplot2` outputs, `ggplot2` and its 16 transitive dependencies were dropped, reducing `renv.lock` to 3 packages (`nwsrfsr`, `data.table`, `renv`) and making `cv-plots.R` 18.4× faster than the pre-refactor baseline.
 
-If you decide to drop `ggplot2` completely before final archival:
+One optional cleanup remains before final archival:
 
-1. Change the default `--plot_backend` from `"ggplot2"` to `"base"` (or remove the `ggplot2` branches in [R/plots.R](R/plots.R)).
-2. Remove `ggplot2` backend tests in [tests/test-postprocess.R](tests/test-postprocess.R) and [tests/test-cv-plots.R](tests/test-cv-plots.R).
-3. Run `renv::snapshot()` — `renv.lock` will shrink from **20 packages** down to **3 packages** (`nwsrfsr`, `data.table`, `renv`).
-4. Optionally delete [tests/legacy_dds.R](tests/legacy_dds.R) and its comparison tests once you no longer need side-by-side legacy validation.
+- Delete [tests/legacy_dds.R](tests/legacy_dds.R) and its comparison tests in [tests/test-optimizer.R](tests/test-optimizer.R) once side-by-side legacy validation is no longer needed.

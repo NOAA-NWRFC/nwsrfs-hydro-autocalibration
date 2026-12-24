@@ -272,12 +272,3 @@ fill_na_nocb <- function(x, max_fill = Inf) {
   if (length(x) == 0L || !anyNA(x)) return(x)
   rev(fill_na_locf(rev(x), max_fill = max_fill))
 }
-
-#' Normalize a --plot_backend argument.
-resolve_plot_backend <- function(backend) {
-  val <- tolower(trimws(as.character(backend)[1L]))
-  if (!val %in% c("ggplot2", "base")) {
-    stop("plot_backend must be 'ggplot2' or 'base', exiting", call. = FALSE)
-  }
-  val
-}

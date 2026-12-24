@@ -7,14 +7,14 @@
 > - **R (`nwsrfsr`):** [CRAN](https://cran.r-project.org/web/packages/nwsrfsr/index.html) | [GitHub source](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfsr) | [Documentation](https://noaa-nwrfc.github.io/nwsrfs-hydro-models/r/)
 > - **Python (`nwsrfspy`):** [GitHub source](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfspy)
 >
-> See [ARCHIVAL_NOTES.md](ARCHIVAL_NOTES.md) for a detailed record of the dependency reduction, bug fixes, optimizations, plotting backend comparison, and validation performed for the archival release.
+> See [ARCHIVAL_NOTES.md](ARCHIVAL_NOTES.md) for a detailed record of the dependency reduction, bug fixes, optimizations, and validation performed for the archival release.
 
 ## Description
 
 This repository contains the Northwest River Forecast Center (NWRFC) autocalibration tool for parameterizing National Weather Service River Forecast System (NWSRFS) models using an evolving dynamically dimensioned search (EDDS). NWSRFS, originally developed in the late 1970s, remains a core component of the NWS Community Hydrologic Prediction System (CHPS). This framework supports simultaneous calibration of a suite of NWSRFS models across multiple zones, including SAC-SMA, SNOW-17, Unit Hydrograph, LAG-K, CHANLOSS, and CONS_USE. See the [NWSRFS documentation](https://www.weather.gov/owp/oh_hrl_nwsrfs_users_manual_htm_xrfsdocpdf) for details on each model.
 
 - **Language:** R
-- **Direct Dependencies:** `nwsrfsr` (Apache 2.0), `data.table` (MPL-2.0), and optional `ggplot2` (MIT; not required when using `--plot_backend base`). Zero tidyverse and zero GPL dependencies.
+- **Direct Dependencies:** `nwsrfsr` (Apache 2.0) and `data.table` (MPL-2.0) only. Zero tidyverse, zero `ggplot2`, and zero GPL dependencies.
 
 ## Installation
 
@@ -22,7 +22,7 @@ This repository contains the Northwest River Forecast Center (NWRFC) autocalibra
 
 1. Install [R](https://www.r-project.org/) (version 4.6.2 matches `renv.lock`, though R >= 4.1.0 works with Option 2). No compiler or system libraries are required when precompiled binaries are available.
 
-2. Clone the repository and restore the pinned environment (20 packages total, all Apache 2.0 / MPL-2.0 / MIT):
+2. Clone the repository and restore the pinned environment (3 packages total: `nwsrfsr`, `data.table`, and `renv`, all Apache 2.0 / MPL-2.0 / MIT):
 
 ```bash
 # Sample data is included in the repo and archived on Zenodo:
@@ -36,13 +36,9 @@ Rscript -e "renv::restore()"
 
 ### Option 2: Direct CRAN install (long-term fallback)
 
-Because this repository is unmaintained after archival, future R versions may outlive the `renv.lock` binary snapshot. If `renv::restore()` cannot find binaries on a newer R release, install the three direct packages directly from CRAN and run scripts with `Rscript --vanilla` (or remove `.Rprofile`):
+Because this repository is unmaintained after archival, future R versions may outlive the `renv.lock` binary snapshot. If `renv::restore()` cannot find binaries on a newer R release, install the two direct packages from CRAN and run scripts with `Rscript --vanilla` (or remove `.Rprofile`):
 
 ```r
-# Full workflow (ggplot2 plotting backend, default)
-install.packages(c("nwsrfsr", "data.table", "ggplot2"))
-
-# Minimal 2-package workflow (with --plot_backend base)
 install.packages(c("nwsrfsr", "data.table"))
 ```
 
@@ -86,7 +82,7 @@ Rscript postprocess.R --dir runs/2zone --basins WGCM8
 Rscript cv-plots.R --dir runs/2zone --basins WGCM8
 ```
 
-Any of the example basins can be substituted into the same workflow. Pass `--seed <int>` to `run-controller.R` or `cv-plots.R` for deterministic replay, and pass `--plot_backend base` to evaluate the pure base-R plotting backend without `ggplot2`.
+Any of the example basins can be substituted into the same workflow. Pass `--seed <int>` to `run-controller.R` or `cv-plots.R` for deterministic replay.
 
 ## Repository Layout
 
@@ -104,7 +100,7 @@ R/
   ├── cv_metrics.R      # CV summaries and sufficient-statistics stationary bootstrap
   ├── metrics.R         # goodness-of-fit metrics (from published primary formulas)
   ├── obj_fun.R         # objective functions (edit this to add your own)
-  ├── plots.R           # dual plotting backends (ggplot2 default, base R alternative)
+  ├── plots.R           # pure base-R diagnostic and CV summary plots
   ├── wrappers.R        # pre-indexed model wrapper, EDDS, and clean-room DDS
   └── test-metrics.R    # optional validation of R/metrics.R against hydroGOF
 tests/
@@ -151,7 +147,6 @@ Calibrates model parameters and writes `pars_optimal.csv`, optimization traces, 
 usage: run-controller.R [--help] [--por] [--overwrite] [--lite]
        [--dir DIR] [--basin BASIN] [--objfun OBJFUN] [--cvfold CVFOLD]
        [--num_cores NUM_CORES] [--iterations ITERATIONS] [--seed SEED]
-       [--plot_backend PLOT_BACKEND]
 
 flags:
   -h, --help            show this help message and exit
@@ -167,7 +162,6 @@ optional arguments:
   -n, --num_cores       Number of cores to allocate for run, FULL uses all available cores - 2 [default: FULL]
   -i, --iterations      Override optimizer iteration count (for smoke tests only; not a usable calibration) [default: none]
   -s, --seed            Integer RNG seed for reproducible runs (default: random integer logged in run_settings.txt) [default: none]
-  --plot_backend        Plotting backend: ggplot2 or base [default: ggplot2]
 ```
 
 **Example:**
@@ -207,13 +201,12 @@ Simulates calibrated parameters (`pars_optimal.csv`) to generate timeseries CSVs
 
 ```text
 usage: postprocess.R [--help] [--dir DIR] [--basins BASINS ...]
-       [--run RUN ...] [--plot_backend PLOT_BACKEND]
+       [--run RUN ...]
 
 optional arguments:
   -d, --dir             Input directory path containing basin directories [default: none]
   -b, --basins          Basins to run [default: none]
   -r, --run             Output directories to postprocess [default: none]
-  --plot_backend        Plotting backend: ggplot2 or base [default: ggplot2]
 ```
 
 **Example:**
@@ -231,7 +224,6 @@ Compares CV validation metrics against a stationary bootstrap of the best POR ru
 ```text
 usage: cv-plots.R [--help] [--cleanup] [--dir DIR] [--basins BASINS ...]
        [--num_cores NUM_CORES] [--n_boot N_BOOT] [--seed SEED]
-       [--plot_backend PLOT_BACKEND]
 
 flags:
   -h, --help            show this help message and exit
@@ -243,7 +235,6 @@ optional arguments:
   -n, --num_cores       Number of worker cores (integer or FULL; FULL caps at 8) [default: FULL]
   --n_boot              Total stationary bootstrap iterations split across workers [default: 8000]
   -s, --seed            Integer RNG seed for reproducible bootstrap draws (default: random integer) [default: none]
-  --plot_backend        Plotting backend: ggplot2 or base [default: ggplot2]
 ```
 
 **Example:**
@@ -305,13 +296,13 @@ Three test entry points cover the parallel backend, unit/integration regressions
 ```bash
 Rscript test-parallel.R         # platform default cluster backend (FORK on Unix, PSOCK on Windows)
 Rscript test-parallel.R PSOCK   # force the Windows PSOCK backend on any OS
-Rscript tests/run-tests.R       # full unit, parity, determinism, cwd, and dual plot-backend suite
+Rscript tests/run-tests.R       # full unit, parity, determinism, cwd, and base-R plotting suite
 Rscript R/test-metrics.R        # optional 345-check numerical comparison against hydroGOF
 ```
 
 Set `NWSRFS_CLUSTER_TYPE=PSOCK` to exercise the Windows PSOCK code path in `run-controller.R` or `cv-plots.R` on Linux or macOS.
 
-The GitHub Actions workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `test-parallel.R` (default and forced `PSOCK`), `tests/run-tests.R`, and end-to-end smoke calibrations/postprocessing/CV plots (`FSSO3`, `SFLN2`, `SAKW1`, covering both `ggplot2` and `base` plot backends) across Ubuntu, macOS, and Windows, plus a separate `R/test-metrics.R` job against `hydroGOF`.
+The GitHub Actions workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `test-parallel.R` (default and forced `PSOCK`), `tests/run-tests.R`, and end-to-end smoke calibrations/postprocessing/CV plots (`FSSO3`, `SFLN2`, `SAKW1`) across Ubuntu, macOS, and Windows, plus a separate `R/test-metrics.R` job against `hydroGOF`.
 
 ## Credits and References
 

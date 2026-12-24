@@ -1,5 +1,5 @@
 # Tests for R/cv_metrics.R and cv-plots.R (bootstrap parity, bug regressions,
-# core-count invariance, PSOCK compatibility, and both plot backends).
+# core-count invariance, and PSOCK compatibility).
 
 cat("\n=== test-cv-plots.R ===\n")
 
@@ -102,10 +102,10 @@ test_that("cv-plots.R skips incomplete 2nd POR dir (por_results_dir[j] regressio
 
   # Create 1 POR + 2 CV folds and postprocess them
   for (cmd in list(
-    c(rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL", "--iterations", "5", "--num_cores", "2", "--seed", "1", "--overwrite", "--plot_backend", "base"),
-    c(rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL", "--cvfold", "1", "--iterations", "5", "--num_cores", "2", "--seed", "2", "--overwrite", "--plot_backend", "base"),
-    c(rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL", "--cvfold", "2", "--iterations", "5", "--num_cores", "2", "--seed", "3", "--overwrite", "--plot_backend", "base"),
-    c(pp, "--dir", tmp, "--basins", "FSSO3", "--plot_backend", "base")
+    c(rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL", "--iterations", "5", "--num_cores", "2", "--seed", "1", "--overwrite"),
+    c(rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL", "--cvfold", "1", "--iterations", "5", "--num_cores", "2", "--seed", "2", "--overwrite"),
+    c(rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL", "--cvfold", "2", "--iterations", "5", "--num_cores", "2", "--seed", "3", "--overwrite"),
+    c(pp, "--dir", tmp, "--basins", "FSSO3")
   )) {
     res <- run_rscript(cmd)
     expect_identical(res$status, 0L, paste(tail(res$output, 10), collapse = "\n"))
@@ -121,19 +121,12 @@ test_that("cv-plots.R skips incomplete 2nd POR dir (por_results_dir[j] regressio
   # Previously `por_results_dir[i]` checked index 1 instead of index 2 and crashed!
   dir.create(file.path(tmp, "FSSO3", "results_por_02"), showWarnings = FALSE)
 
-  # Run cv-plots.R under forced PSOCK with base backend
-  r_base <- run_rscript(
-    c(cvp, "--dir", tmp, "--basins", "FSSO3", "--num_cores", "2", "--n_boot", "200", "--seed", "99", "--plot_backend", "base"),
+  # Run cv-plots.R under forced PSOCK
+  r_cv <- run_rscript(
+    c(cvp, "--dir", tmp, "--basins", "FSSO3", "--num_cores", "2", "--n_boot", "200", "--seed", "99"),
     env = c("NWSRFS_CLUSTER_TYPE=PSOCK")
   )
-  expect_identical(r_base$status, 0L, paste(tail(r_base$output, 10), collapse = "\n"))
-  expect_true(any(grepl("Not using results_por_02", r_base$output, fixed = TRUE)), "skipped incomplete POR_02")
-  expect_true(file.size(file.path(tmp, "cv_plots", "FSSO3_CV_Plot.png")) > 5000)
-
-  # Run cv-plots.R with ggplot2 backend as well
-  r_gg <- run_rscript(
-    c(cvp, "--dir", tmp, "--basins", "FSSO3", "--num_cores", "2", "--n_boot", "200", "--seed", "99", "--plot_backend", "ggplot2")
-  )
-  expect_identical(r_gg$status, 0L, paste(tail(r_gg$output, 10), collapse = "\n"))
+  expect_identical(r_cv$status, 0L, paste(tail(r_cv$output, 10), collapse = "\n"))
+  expect_true(any(grepl("Not using results_por_02", r_cv$output, fixed = TRUE)), "skipped incomplete POR_02")
   expect_true(file.size(file.path(tmp, "cv_plots", "FSSO3_CV_Plot.png")) > 5000)
 })

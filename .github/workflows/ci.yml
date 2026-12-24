@@ -52,7 +52,7 @@ jobs:
         run: Rscript test-parallel.R PSOCK
 
       # Unit, regression, parity (clean-room vs legacy DDS, bootstrap suffstats),
-      # --seed determinism (FORK & PSOCK), any-cwd, and dual plotting backend tests.
+      # --seed determinism (FORK & PSOCK), any-cwd, and base-R plotting tests.
       - name: Run archival test suite
         shell: bash
         run: Rscript tests/run-tests.R
@@ -71,24 +71,22 @@ jobs:
               --cvfold "$fold" --iterations 100 --num_cores 2 --seed "$((42 + fold))" --overwrite
           done
 
-      - name: Postprocess 1 zone (ggplot2 backend)
+      - name: Postprocess 1 zone
         shell: bash
-        run: Rscript postprocess.R --dir runs/1zone --basins FSSO3 --plot_backend ggplot2
+        run: Rscript postprocess.R --dir runs/1zone --basins FSSO3
 
       # cv-plots.R builds its own cluster and bootstrap, separately from the one
       # in ep_dds, so it needs covering too.
-      - name: Cross validation plots (ggplot2 and base backends)
+      - name: Cross validation plots
         shell: bash
-        run: |
-          Rscript cv-plots.R --dir runs/1zone --basins FSSO3 --num_cores 2 --n_boot 1000 --seed 42 --plot_backend base
-          Rscript cv-plots.R --dir runs/1zone --basins FSSO3 --num_cores 2 --n_boot 1000 --seed 42 --plot_backend ggplot2
+        run: Rscript cv-plots.R --dir runs/1zone --basins FSSO3 --num_cores 2 --n_boot 1000 --seed 42
 
       # SFLN2 has a consumptive use zone and channel loss, SAKW1 routes an
       # upstream point through lagk. Between them they reach the model paths
       # FSSO3 does not.
       - name: Calibrate 2 zone with consumptive use
         shell: bash
-        run: Rscript run-controller.R --dir runs/2zone --basin SFLN2 --objfun lognse_kge --iterations 100 --num_cores 2 --seed 101 --overwrite --plot_backend base
+        run: Rscript run-controller.R --dir runs/2zone --basin SFLN2 --objfun lognse_kge --iterations 100 --num_cores 2 --seed 101 --overwrite
 
       - name: Calibrate 2 zone with upstream routing
         shell: bash
@@ -96,7 +94,7 @@ jobs:
 
       - name: Postprocess 2 zone basins
         shell: bash
-        run: Rscript postprocess.R --dir runs/2zone --basins SFLN2 SAKW1 --plot_backend base
+        run: Rscript postprocess.R --dir runs/2zone --basins SFLN2 SAKW1
 
       - name: Check the expected outputs exist
         shell: bash

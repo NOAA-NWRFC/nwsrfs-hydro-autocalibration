@@ -32,9 +32,7 @@ cli_spec <- list(
   list(name = "basins", long = "--basins", short = "-b", type = "character", default = NA_character_,
        nargs = Inf, help = "Basins to run"),
   list(name = "run", long = "--run", short = "-r", type = "character", default = NA_character_,
-       nargs = Inf, help = "Output directories to postprocess"),
-  list(name = "plot_backend", long = "--plot_backend", type = "character", default = "ggplot2",
-       help = "Plotting backend: ggplot2 or base")
+       nargs = Inf, help = "Output directories to postprocess")
 )
 
 args <- parse_cli_args(cli_spec, description = "Auto-calibration postprocessor", prog = "postprocess.R")
@@ -42,7 +40,6 @@ args <- parse_cli_args(cli_spec, description = "Auto-calibration postprocessor",
 output_dir <- args$dir
 basins <- args$basins
 run_dirs <- args$run
-plot_backend <- resolve_plot_backend(args$plot_backend)
 
 if (is.na(output_dir) || !nzchar(output_dir)) stop("--dir is required, exiting", call. = FALSE)
 if (!dir.exists(output_dir)) stop(output_dir, " does not exist, exiting", call. = FALSE)
@@ -71,11 +68,11 @@ write_table_csv <- function(dt, path) {
   data.table::fwrite(dt, path, na = "NA", logical01 = FALSE)
 }
 
-output_plots <- function(x, p_path, backend) {
-  plot_scatter(x, file.path(p_path, "scatter.pdf"), backend = backend)
-  plot_annual_hydrographs(x, file.path(p_path, "annual_hydrographs.pdf"), backend = backend)
-  plot_daily_cyclical(x, file.path(p_path, "daily_cyclical.pdf"), backend = backend)
-  plot_monthly(x, file.path(p_path, "monthly.pdf"), backend = backend)
+output_plots <- function(x, p_path) {
+  plot_scatter(x, file.path(p_path, "scatter.pdf"))
+  plot_annual_hydrographs(x, file.path(p_path, "annual_hydrographs.pdf"))
+  plot_daily_cyclical(x, file.path(p_path, "daily_cyclical.pdf"))
+  plot_monthly(x, file.path(p_path, "monthly.pdf"))
 }
 
 # Check if the user specified basins; otherwise run all subdirectories except cv_plots
@@ -541,9 +538,9 @@ for (basin in basins) {
     ####################
     # Performance Plots
     ####################
-    output_plots(stats::na.omit(optimal_sim_daily), plot_path, backend = plot_backend)
+    output_plots(stats::na.omit(optimal_sim_daily), plot_path)
     if (!por) {
-      output_plots(stats::na.omit(valid_sim_daily), plot_path_valid, backend = plot_backend)
+      output_plots(stats::na.omit(valid_sim_daily), plot_path_valid)
     }
   }
 }

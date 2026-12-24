@@ -33,9 +33,7 @@ cli_spec <- list(
   list(name = "n_boot", long = "--n_boot", type = "integer", default = 8000L,
        help = "Total stationary bootstrap iterations split across workers"),
   list(name = "seed", long = "--seed", short = "-s", type = "integer", default = NA_integer_,
-       help = "Integer RNG seed for reproducible bootstrap draws (default: random integer)"),
-  list(name = "plot_backend", long = "--plot_backend", type = "character", default = "ggplot2",
-       help = "Plotting backend: ggplot2 or base")
+       help = "Integer RNG seed for reproducible bootstrap draws (default: random integer)")
 )
 
 args <- parse_cli_args(cli_spec, description = "Create CV Plots", prog = "cv-plots.R")
@@ -44,7 +42,6 @@ runs_dir <- args$dir
 basins <- args$basins
 delete_dir <- args$cleanup
 n_boot <- args$n_boot
-plot_backend <- resolve_plot_backend(args$plot_backend)
 
 if (is.na(runs_dir) || !nzchar(runs_dir)) stop("--dir is required, exiting", call. = FALSE)
 if (!dir.exists(runs_dir)) stop(runs_dir, " does not exist, exiting", call. = FALSE)
@@ -52,8 +49,8 @@ if (is.na(n_boot) || n_boot < 1L) stop("--n_boot must be a positive integer, exi
 
 n_cores <- resolve_num_cores(args$num_cores, max_default = 8L)
 base_seed <- if (is.na(args$seed)) sample.int(.Machine$integer.max, 1L) else as.integer(args$seed)
-cat(sprintf("CV bootstrap settings: n_boot = %d, cores = %d, seed = %d, backend = %s\n",
-            n_boot, n_cores, base_seed, plot_backend))
+cat(sprintf("CV bootstrap settings: n_boot = %d, cores = %d, seed = %d\n",
+            n_boot, n_cores, base_seed))
 
 plot_dir <- file.path(runs_dir, "cv_plots")
 results_dir_prefix <- "results"
@@ -329,8 +326,7 @@ process_basin_cv <- function(basin, basin_seed) {
     cv_performance = cv_performance,
     basin = basin,
     caption = caption,
-    filepath = out_png,
-    backend = plot_backend
+    filepath = out_png
   )
   cat("\t", out_png, " saved\n", sep = "")
   invisible(out_png)

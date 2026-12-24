@@ -48,9 +48,7 @@ cli_spec <- list(
   list(name = "iterations", long = "--iterations", short = "-i", type = "integer", default = NA_integer_,
        help = "Override optimizer iteration count (for smoke tests only; not a usable calibration)"),
   list(name = "seed", long = "--seed", short = "-s", type = "integer", default = NA_integer_,
-       help = "Integer RNG seed for reproducible runs (default: random integer logged in run_settings.txt)"),
-  list(name = "plot_backend", long = "--plot_backend", type = "character", default = "ggplot2",
-       help = "Plotting backend: ggplot2 or base")
+       help = "Integer RNG seed for reproducible runs (default: random integer logged in run_settings.txt)")
 )
 
 args <- parse_cli_args(cli_spec, description = "Auto-calibration run controller", prog = "run-controller.R")
@@ -64,7 +62,6 @@ optimizer <- "edds"
 overwrite <- args$overwrite
 lite <- args$lite
 dt_hours <- 6L
-plot_backend <- resolve_plot_backend(args$plot_backend)
 
 if (is.na(output_dir) || !nzchar(output_dir)) stop("--dir is required, exiting", call. = FALSE)
 if (is.na(basin) || !nzchar(basin)) stop("--basin is required, exiting", call. = FALSE)
@@ -312,8 +309,8 @@ for (iter_lbl in names(out$seeds)) {
 #############################################################################
 
 f_trace$iter <- seq_len(nrow(f_trace))
-plot_objfun_trace(f_trace, file.path(plot_path, "objfun_trace.pdf"), backend = plot_backend)
-plot_param_trajectories(p_trace, f_trace, file.path(plot_path, "trajectories_best.pdf"), backend = plot_backend)
+plot_objfun_trace(f_trace, file.path(plot_path, "objfun_trace.pdf"))
+plot_param_trajectories(p_trace, file.path(plot_path, "trajectories_best.pdf"))
 
 ##########################################################################
 #################### Write Output Files

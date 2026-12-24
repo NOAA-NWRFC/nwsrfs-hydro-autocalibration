@@ -220,7 +220,7 @@ test_that("run-controller.R --seed is bit-for-bit reproducible across FORK and P
   r1 <- run_rscript(c(
     rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL",
     "--iterations", "20", "--num_cores", "2", "--seed", "12345",
-    "--overwrite", "--plot_backend", "base"
+    "--overwrite"
   ))
   expect_identical(r1$status, 0L, paste(tail(r1$output, 10), collapse = "\n"))
 
@@ -237,7 +237,7 @@ test_that("run-controller.R --seed is bit-for-bit reproducible across FORK and P
     c(
       rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL",
       "--iterations", "20", "--num_cores", "2", "--seed", "12345",
-      "--overwrite", "--plot_backend", "ggplot2"
+      "--overwrite"
     ),
     env = c("NWSRFS_CLUSTER_TYPE=PSOCK")
   )

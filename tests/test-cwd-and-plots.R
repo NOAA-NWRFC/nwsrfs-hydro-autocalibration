@@ -1,4 +1,4 @@
-# Tests for working-directory independence and zero-ggplot2 base plot backend.
+# Tests for working-directory independence and pure base-R plotting.
 
 cat("\n=== test-cwd-and-plots.R ===\n")
 
@@ -19,19 +19,19 @@ test_that("All CLI scripts work when invoked from outside the repository root", 
     file.path(REPO_ROOT, "run-controller.R"),
     "--dir", runs_tmp, "--basin", "FSSO3", "--objfun", "kge_NULL",
     "--iterations", "5", "--num_cores", "2", "--seed", "55",
-    "--overwrite", "--plot_backend", "base"
+    "--overwrite"
   ), wd = outside_wd)
   expect_identical(r_rc$status, 0L, paste(tail(r_rc$output, 10), collapse = "\n"))
 
   r_pp <- run_rscript(c(
     file.path(REPO_ROOT, "postprocess.R"),
-    "--dir", runs_tmp, "--basins", "FSSO3", "--plot_backend", "base"
+    "--dir", runs_tmp, "--basins", "FSSO3"
   ), wd = outside_wd)
   expect_identical(r_pp$status, 0L, paste(tail(r_pp$output, 10), collapse = "\n"))
   expect_true(file.size(file.path(runs_tmp, "FSSO3", "results_por_01", "optimal_daily.csv")) > 0)
 })
 
-test_that("Base plotting backend renders all 7 plots without loading ggplot2 namespace", {
+test_that("R/plots.R renders all 7 plots using pure base R (no external plotting packages)", {
   tmp <- tempfile("base_only_")
   dir.create(tmp, recursive = TRUE)
   on.exit(unlink(tmp, recursive = TRUE, force = TRUE), add = TRUE)
@@ -44,18 +44,18 @@ test_that("Base plotting backend renders all 7 plots without loading ggplot2 nam
     'source(file.path(r_dir, "plots.R"))',
     'f_tr <- data.frame(obj_fun = -seq(10, 90, length.out = 30))',
     'p_tr <- data.frame(a = seq(1, 2, length.out = 30), b = rep(5, 30))',
-    'plot_objfun_trace(f_tr, file.path(out_dir, "t1.pdf"), backend = "base")',
-    'plot_param_trajectories(p_tr, f_tr, file.path(out_dir, "t2.pdf"), backend = "base")',
+    'plot_objfun_trace(f_tr, file.path(out_dir, "t1.pdf"))',
+    'plot_param_trajectories(p_tr, file.path(out_dir, "t2.pdf"))',
     'dts <- seq(as.Date("2000-10-01"), as.Date("2002-09-30"), by = "day")',
     'df <- data.frame(year = as.integer(format(dts, "%Y")), month = as.integer(format(dts, "%m")), day = as.integer(format(dts, "%d")), flow_cfs = seq(10, 200, length.out = length(dts)), sim_flow_cfs = seq(12, 195, length.out = length(dts)))',
-    'plot_scatter(df, file.path(out_dir, "t3.pdf"), backend = "base")',
-    'plot_annual_hydrographs(df, file.path(out_dir, "t4.pdf"), backend = "base")',
-    'plot_daily_cyclical(df, file.path(out_dir, "t5.pdf"), backend = "base")',
-    'plot_monthly(df, file.path(out_dir, "t6.pdf"), backend = "base")',
-    'bs <- data.frame(fold = "BS", metric = rep(c("nnse","npbias","R2","nkge"), each = 20), value = stats::runif(80, 0.5, 0.95), type = "Stationary \\nBootstrapping", temporal = rep(c("All Daily", "Monthly Binned"), 40))',
-    'cv <- data.frame(fold = rep(c("1","2"), 4), metric = rep(c("nnse","npbias","R2","nkge"), each = 2), value = stats::runif(8, 0.5, 0.95), type = "CV \\n run", temporal = "All Daily")',
-    'plot_cv_summary(bs, cv, "TEST1", "results_cv_1_01, results_por_01", file.path(out_dir, "t7.png"), backend = "base")',
-    'if ("ggplot2" %in% loadedNamespaces()) stop("ggplot2 namespace was loaded during base plot generation!")',
+    'plot_scatter(df, file.path(out_dir, "t3.pdf"))',
+    'plot_annual_hydrographs(df, file.path(out_dir, "t4.pdf"))',
+    'plot_daily_cyclical(df, file.path(out_dir, "t5.pdf"))',
+    'plot_monthly(df, file.path(out_dir, "t6.pdf"))',
+    'bs <- data.frame(fold = "BS", metric = rep(c("nnse","npbias","R2","nkge"), each = 20), value = stats::runif(80, 0.5, 0.95), temporal = rep(c("All Daily", "Monthly Binned"), 40))',
+    'cv <- data.frame(fold = rep(c("1","2"), 4), metric = rep(c("nnse","npbias","R2","nkge"), each = 2), value = stats::runif(8, 0.5, 0.95), temporal = "All Daily")',
+    'plot_cv_summary(bs, cv, "TEST1", "results_cv_1_01, results_por_01", file.path(out_dir, "t7.png"))',
+    'if ("ggplot2" %in% loadedNamespaces()) stop("ggplot2 namespace was loaded during plot generation!")',
     'cat("OK_NO_GGPLOT2\\n")'
   ), probe)
 
