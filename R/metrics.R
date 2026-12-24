@@ -66,9 +66,7 @@
 #     hydrological modelling: Integrating knowable moments for improved simulation
 #     accuracy. Journal of Hydrology 634, 131071. doi:10.1016/j.jhydrol.2024.131071
 
-box::use(
-  stats[cor, quantile, sd]
-)
+# Pure base R (stats::cor, stats::quantile, stats::sd). No external packages.
 
 # ---------------------------------------------------------------------------- #
 # Internal helpers
@@ -105,14 +103,14 @@ epsilon_of <- function(obs, type = "none", value = NA) {
 # values. The 2009 and 2012 bias terms are ratios with an ideal of 1, whereas the
 # 2021 bias term is a standardised mean difference with an ideal of 0, so each
 # variant reports how far it sits from its own target rather than a raw value.
-kge_deviations <- function(sim, obs, method = "2009", dispersion = sd) {
+kge_deviations <- function(sim, obs, method = "2009", dispersion = stats::sd) {
   mu_s <- mean(sim)
   mu_o <- mean(obs)
   sd_s <- dispersion(sim)
   sd_o <- dispersion(obs)
   vr <- if (method == "2012") (sd_s / mu_s) / (sd_o / mu_o) else sd_s / sd_o
   br <- if (method == "2021") (mu_s - mu_o) / sd_o else mu_s / mu_o - 1
-  c(cor(sim, obs, method = "pearson") - 1, vr - 1, br)
+  c(stats::cor(sim, obs, method = "pearson") - 1, vr - 1, br)
 }
 
 # Euclidean distance from the ideal point, common to every KGE variant.
@@ -163,7 +161,7 @@ ubRMSE <- function(sim, obs, na.rm = TRUE) {
 nrmse <- function(sim, obs, na.rm = TRUE, norm = c("sd", "maxmin"), dec = 1) {
   norm <- match.arg(norm)
   p <- paired(sim, obs, na.rm)
-  nval <- if (norm == "sd") sd(p$obs) else diff(range(p$obs))
+  nval <- if (norm == "sd") stats::sd(p$obs) else diff(range(p$obs))
   round(100 * rmse(p$sim, p$obs, na.rm = FALSE) / nval, dec)
 }
 
@@ -178,14 +176,14 @@ pbias <- function(sim, obs, na.rm = TRUE, dec = 1) {
 #' @export
 rsr <- function(sim, obs, na.rm = TRUE) {
   p <- paired(sim, obs, na.rm)
-  rmse(p$sim, p$obs, na.rm = FALSE) / sd(p$obs)
+  rmse(p$sim, p$obs, na.rm = FALSE) / stats::sd(p$obs)
 }
 
 #' Ratio of the standard deviations of simulated and observed values.
 #' @export
 rSD <- function(sim, obs, na.rm = TRUE) {
   p <- paired(sim, obs, na.rm)
-  sd(p$sim) / sd(p$obs)
+  stats::sd(p$sim) / stats::sd(p$obs)
 }
 
 # ---------------------------------------------------------------------------- #
@@ -233,8 +231,8 @@ wNSE <- function(sim, obs, na.rm = TRUE) {
 wsNSE <- function(sim, obs, na.rm = TRUE, j = 2, lambda = 0.95,
                   lQ.thr = 0.6, hQ.thr = 0.1) {
   p <- paired(sim, obs, na.rm)
-  lQ <- quantile(p$obs, 1 - lQ.thr, names = FALSE)
-  hQ <- quantile(p$obs, 1 - hQ.thr, names = FALSE)
+  lQ <- stats::quantile(p$obs, 1 - lQ.thr, names = FALSE)
+  hQ <- stats::quantile(p$obs, 1 - hQ.thr, names = FALSE)
   w <- ifelse(
     p$obs >= hQ, lambda,
     ifelse(
@@ -303,14 +301,14 @@ cp <- function(sim, obs, na.rm = TRUE) {
 #' @export
 rPearson <- function(sim, obs, na.rm = TRUE) {
   p <- paired(sim, obs, na.rm)
-  cor(p$sim, p$obs, method = "pearson")
+  stats::cor(p$sim, p$obs, method = "pearson")
 }
 
 #' Spearman rank correlation coefficient.
 #' @export
 rSpearman <- function(sim, obs, na.rm = TRUE) {
   p <- paired(sim, obs, na.rm)
-  cor(p$sim, p$obs, method = "spearman")
+  stats::cor(p$sim, p$obs, method = "spearman")
 }
 
 #' Coefficient of determination, the fraction of observed variance the simulation
@@ -391,7 +389,7 @@ KGEnp <- function(sim, obs, s = c(1, 1, 1), na.rm = TRUE) {
   fdc_sim <- sort(p$sim) / (n * mean(p$sim))
   fdc_obs <- sort(p$obs) / (n * mean(p$obs))
   deviations <- c(
-    cor(p$sim, p$obs, method = "spearman") - 1,
+    stats::cor(p$sim, p$obs, method = "spearman") - 1,
     -0.5 * sum(abs(fdc_sim - fdc_obs)),
     mean(p$sim) / mean(p$obs) - 1
   )
@@ -419,8 +417,8 @@ KGEkm <- function(sim, obs, s = c(1, 1, 1), na.rm = TRUE,
 #' @export
 LME <- function(sim, obs, na.rm = TRUE) {
   p <- paired(sim, obs, na.rm)
-  r <- cor(p$sim, p$obs, method = "pearson")
-  alpha <- sd(p$sim) / sd(p$obs)
+  r <- stats::cor(p$sim, p$obs, method = "pearson")
+  alpha <- stats::sd(p$sim) / stats::sd(p$obs)
   beta <- mean(p$sim) / mean(p$obs)
   1 - sqrt((r * alpha - 1)^2 + (beta - 1)^2)
 }
@@ -431,8 +429,8 @@ LME <- function(sim, obs, na.rm = TRUE) {
 #' @export
 LCE <- function(sim, obs, na.rm = TRUE) {
   p <- paired(sim, obs, na.rm)
-  r <- cor(p$sim, p$obs, method = "pearson")
-  alpha <- sd(p$sim) / sd(p$obs)
+  r <- stats::cor(p$sim, p$obs, method = "pearson")
+  alpha <- stats::sd(p$sim) / stats::sd(p$obs)
   beta <- mean(p$sim) / mean(p$obs)
   1 - sqrt((r * alpha - 1)^2 + (r / alpha - 1)^2 + (beta - 1)^2)
 }

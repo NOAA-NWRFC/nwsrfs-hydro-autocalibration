@@ -1,0 +1,409 @@
+# Tests for R/wrappers.R: dds() and ep_dds() behavior, fast model_wrapper()
+# parity, warmup and multi-CU fixes, --seed determinism, and --overwrite safety.
+
+cat("\n=== test-optimizer.R ===\n")
+
+# Helper to load a basin's inputs for direct wrapper tests
+load_basin_data <- function(zone_dir, basin) {
+  basin_dir <- file.path(REPO_ROOT, "runs", zone_dir, basin)
+  default_pars <- read_csv_df(file.path(basin_dir, "pars_default.csv"))
+  default_pars <- default_pars[order(default_pars$zone, default_pars$name), , drop = FALSE]
+  rownames(default_pars) <- NULL
+  limits <- read_csv_df(file.path(basin_dir, "pars_limits.csv"))
+  zones <- sort(grep("-", as.character(unique(default_pars$zone)), fixed = TRUE, value = TRUE))
+  n_zones <- length(zones)
+  if (n_zones == 0L) zones <- paste0(basin, "-1")
+  cu_zones <- sort(grep("-CU", zones, fixed = TRUE, value = TRUE))
+
+  forcing_raw <- lapply(zones, function(z) read_csv_df(file.path(basin_dir, paste0("forcing_por_", z, ".csv"))))
+  names(forcing_raw) <- zones
+
+  f1_df <- forcing_raw[[1L]]
+  inst_grid <- f1_df[, c("year", "month", "day", "hour"), drop = FALSE]
+  f1_dk <- make_date_key(f1_df, c("year", "month", "day"))
+  daily_grid <- f1_df[match(unique(f1_dk), f1_dk), c("year", "month", "day"), drop = FALSE]
+  rownames(daily_grid) <- NULL
+
+  obs_daily <- read_csv_df(file.path(basin_dir, paste0("flow_daily_", basin, ".csv")))
+  if ("Source" %in% names(obs_daily)) obs_daily$Source <- NULL
+  obs_daily <- merge_by_date(obs_daily, daily_grid, by = c("year", "month", "day"), all.y = TRUE)
+
+  inst_file <- file.path(basin_dir, paste0("flow_instantaneous_", basin, ".csv"))
+  obs_inst <- if (file.exists(inst_file)) {
+    oi <- read_csv_df(inst_file)
+    if ("Source" %in% names(oi)) oi$Source <- NULL
+    merge_by_date(oi, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
+  } else {
+    NULL
+  }
+
+  upflow_files <- sort(list.files(basin_dir, pattern = "^upflow_.*\\.csv$", full.names = TRUE))
+  upflow <- if (length(upflow_files) > 0L) {
+    lids <- sub("\\.csv$", "", sub("^upflow_", "", basename(upflow_files)))
+    res <- lapply(upflow_files, function(f) {
+      uf <- read_csv_df(f)
+      uf <- merge_by_date(uf, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
+      uf$flow_cfs <- fill_na_locf(uf$flow_cfs, max_fill = 4L)
+      uf
+    })
+    names(res) <- lids
+    res
+  } else {
+    NULL
+  }
+
+  list(
+    default_pars = default_pars,
+    limits = limits,
+    lower = stats::setNames(limits$lower, limits$name),
+    upper = stats::setNames(limits$upper, limits$name),
+    forcing_raw = forcing_raw,
+    obs_daily = obs_daily,
+    obs_inst = obs_inst,
+    upflow = upflow,
+    n_zones = n_zones,
+    cu_zones = cu_zones
+  )
+}
+
+test_that("dds() respects bounds, improves monotonically, and replays deterministically", {
+  sphere_fn <- function(p) c(obj_fun = sum((p - c(1.5, -2.0, 0.7, 3.1, -0.4))^2))
+  bounds <- data.frame(
+    name = paste0("x", 1:5),
+    min = rep(-5, 5),
+    max = rep(5, 5),
+    stringsAsFactors = FALSE
+  )
+  p0 <- stats::setNames(rep(4, 5), bounds$name)
+  f0 <- sphere_fn(p0)
+
+  RNGkind("L'Ecuyer-CMRG")
+  set.seed(101L)
+  out1 <- dds(sphere_fn, bounds, f_best = f0, p_best = p0, c_iter = 0L, t_iter = 200L, p_iter = 100L, r = 0.2)
+
+  RNGkind("L'Ecuyer-CMRG")
+  set.seed(101L)
+  out2 <- dds(sphere_fn, bounds, f_best = f0, p_best = p0, c_iter = 0L, t_iter = 200L, p_iter = 100L, r = 0.2)
+
+  expect_identical(length(out1$f_trace), 100L)
+  expect_identical(dim(out1$p_trace), c(100L, 5L))
+  expect_true(out1$f_best < f0, "DDS improved sphere objective")
+  expect_true(all(diff(out1$f_trace) <= 0), "f_trace is non-increasing")
+  expect_true(all(out1$p_trace >= -5 & out1$p_trace <= 5), "All candidates remain within bounds")
+  expect_equal(unname(out1$f_best), unname(out2$f_best), tolerance = 0)
+  expect_equal(unname(out1$p_best), unname(out2$p_best), tolerance = 0)
+  expect_equal(out1$f_trace, out2$f_trace, tolerance = 0)
+  expect_equal(out1$p_trace, out2$p_trace, tolerance = 0)
+})
+
+test_that("ep_dds() is deterministic and matches bit-for-bit across FORK and PSOCK", {
+  sphere_fn <- function(p) c(obj_fun = sum((p - c(1.5, -2.0, 0.7, 3.1, -0.4))^2))
+  bounds <- data.frame(
+    name = paste0("x", 1:5),
+    min = rep(-5, 5),
+    max = rep(5, 5),
+    stringsAsFactors = FALSE
+  )
+
+  # Test PSOCK explicitly on every platform (exercises Windows backend)
+  out_psock1 <- suppressMessages(ep_dds(
+    sphere_fn, bounds, t_iter = 40L, n_cores = 2L, r = 0.2,
+    seed = 777L, r_dir = R_DIR, cluster_type = "PSOCK"
+  ))
+  out_psock2 <- suppressMessages(ep_dds(
+    sphere_fn, bounds, t_iter = 40L, n_cores = 2L, r = 0.2,
+    seed = 777L, r_dir = R_DIR, cluster_type = "PSOCK"
+  ))
+
+  expect_identical(nrow(out_psock1$f_trace), 41L)
+  expect_true(out_psock1$f_best < out_psock1$f_trace$obj_fun[1L], "ep_dds improved objective")
+  expect_equal(unname(out_psock1$f_best), unname(out_psock2$f_best), tolerance = 0)
+  expect_equal(unname(out_psock1$p_best), unname(out_psock2$p_best), tolerance = 0)
+  expect_equal(out_psock1$f_trace$obj_fun, out_psock2$f_trace$obj_fun, tolerance = 0)
+
+  # On Unix, verify FORK produces bit-for-bit identical result to PSOCK
+  if (.Platform$OS.type != "windows") {
+    out_fork <- suppressMessages(ep_dds(
+      sphere_fn, bounds, t_iter = 40L, n_cores = 2L, r = 0.2,
+      seed = 777L, r_dir = R_DIR, cluster_type = "FORK"
+    ))
+    expect_equal(unname(out_fork$f_best), unname(out_psock1$f_best), tolerance = 0)
+    expect_equal(unname(out_fork$p_best), unname(out_psock1$p_best), tolerance = 0)
+    expect_equal(out_fork$f_trace$obj_fun, out_psock1$f_trace$obj_fun, tolerance = 0)
+  }
+})
+
+test_that("Instantaneous warmup slice drops rows 1:1460 (not every 4th row) (regression)", {
+  d <- load_basin_data("2zone", "SAKW1")
+  env <- load_obj_funs(R_DIR)
+  ctx <- prepare_model_context(
+    p_names = names(d$lower), dt_hours = 6L, default_pars = d$default_pars,
+    obs_daily = d$obs_daily, obs_inst = d$obs_inst,
+    forcing_raw = d$forcing_raw, upflow = d$upflow, obj_fun = "lognse_kge",
+    n_zones = d$n_zones, cu_zones = d$cu_zones, obj_funs_env = env
+  )
+  # Total aligned inst rows minus 1460 (365 * 4)
+  n_total_inst <- nrow(d$forcing_raw[[1L]])
+  expect_identical(nrow(ctx$results_inst_template), n_total_inst - 1460L)
+  # First retained instantaneous timestamp must be strictly 1 year after start (1980-09-30 00:00 or 1980-10-01)
+  expect_identical(ctx$inst_sim_idx[1L], 1461L)
+  expect_identical(ctx$daily_sim_idx[1L], 366L)
+})
+
+test_that("Precomputed ctx matches direct model_wrapper() across FSSO3, SFLN2 (CU), and SAKW1 (LAG-K)", {
+  env <- load_obj_funs(R_DIR)
+  for (cfg in list(
+    list(z = "1zone", b = "FSSO3", of = "kge_NULL"),
+    list(z = "2zone", b = "SFLN2", of = "lognse_kge"),
+    list(z = "2zone", b = "SAKW1", of = "lognse_kge")
+  )) {
+    d <- load_basin_data(cfg$z, cfg$b)
+    p_mid <- (d$lower + d$upper) / 2
+    ctx <- prepare_model_context(
+      p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+      obs_daily = d$obs_daily, obs_inst = d$obs_inst,
+      forcing_raw = d$forcing_raw, upflow = d$upflow, obj_fun = cfg$of,
+      n_zones = d$n_zones, cu_zones = d$cu_zones, obj_funs_env = env
+    )
+    v_ctx <- model_wrapper(p_mid, ctx = ctx)
+    v_direct <- model_wrapper(
+      p_mid, p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+      obs_daily = d$obs_daily, obs_inst = d$obs_inst, forcing_raw = d$forcing_raw,
+      upflow = d$upflow, obj_fun = cfg$of, n_zones = d$n_zones,
+      cu_zones = d$cu_zones, obj_funs_env = env
+    )
+    expect_equal(unname(v_ctx), unname(v_direct), tolerance = 0, info = cfg$b)
+    expect_true(is.finite(v_ctx), cfg$b)
+  }
+})
+
+test_that("run-controller.R --seed is bit-for-bit reproducible across FORK and PSOCK and logs seed", {
+  tmp <- tempfile("seed_test_")
+  dir.create(tmp, recursive = TRUE)
+  on.exit(unlink(tmp, recursive = TRUE, force = TRUE), add = TRUE)
+
+  copy_basin_inputs(REPO_ROOT, "1zone", "FSSO3", tmp)
+  rc <- file.path(REPO_ROOT, "run-controller.R")
+
+  r1 <- run_rscript(c(
+    rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL",
+    "--iterations", "20", "--num_cores", "2", "--seed", "12345",
+    "--overwrite"
+  ))
+  expect_identical(r1$status, 0L, paste(tail(r1$output, 10), collapse = "\n"))
+
+  out1 <- file.path(tmp, "FSSO3", "results_por_01")
+  p1 <- readLines(file.path(out1, "pars_optimal.csv"))
+  f1 <- readLines(file.path(out1, "objfun_trace.csv"))
+  s1 <- readLines(file.path(out1, "run_settings.txt"))
+  expect_true(any(grepl("^Seed: 12345$", s1)), "Seed logged in run_settings.txt")
+  expect_true(file.size(file.path(out1, "plots", "objfun_trace.pdf")) > 500)
+  expect_true(file.size(file.path(out1, "plots", "trajectories_best.pdf")) > 500)
+
+  # Second run forcing PSOCK (Windows backend) with same seed must match bit-for-bit
+  r2 <- run_rscript(
+    c(
+      rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL",
+      "--iterations", "20", "--num_cores", "2", "--seed", "12345",
+      "--overwrite"
+    ),
+    env = c("NWSRFS_CLUSTER_TYPE=PSOCK")
+  )
+  expect_identical(r2$status, 0L, paste(tail(r2$output, 10), collapse = "\n"))
+
+  p2 <- readLines(file.path(out1, "pars_optimal.csv"))
+  f2 <- readLines(file.path(out1, "objfun_trace.csv"))
+  expect_identical(p1, p2, "pars_optimal.csv identical across FORK and PSOCK with same --seed")
+  expect_identical(f1, f2, "objfun_trace.csv identical across FORK and PSOCK with same --seed")
+  expect_true(file.size(file.path(out1, "plots", "objfun_trace.pdf")) > 500)
+  expect_true(file.size(file.path(out1, "plots", "trajectories_best.pdf")) > 500)
+})
+
+test_that("prepare_model_context() excludes warmup by sim index and rejects short active records", {
+  d <- load_basin_data("1zone", "FSSO3")
+  env <- load_obj_funs(R_DIR)
+  p_mid <- (d$lower + d$upper) / 2
+
+  # 1. Record <= 365 days must NOT silently retain warmup for active daily or inst objectives
+  f_short <- lapply(d$forcing_raw, function(df) df[seq_len(365L * 4L), , drop = FALSE])
+  od_short <- d$obs_daily[seq_len(365L), , drop = FALSE]
+  oi_short <- d$obs_inst[seq_len(365L * 4L), , drop = FALSE]
+
+  expect_error(
+    prepare_model_context(
+      p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+      obs_daily = od_short, obs_inst = oi_short, forcing_raw = f_short,
+      upflow = d$upflow, obj_fun = "kge_NULL", n_zones = d$n_zones,
+      cu_zones = d$cu_zones, obj_funs_env = env
+    ),
+    "post-warmup daily"
+  )
+  expect_error(
+    prepare_model_context(
+      p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+      obs_daily = od_short, obs_inst = oi_short, forcing_raw = f_short,
+      upflow = d$upflow, obj_fun = "NULL_kge", n_zones = d$n_zones,
+      cu_zones = d$cu_zones, obj_funs_env = env
+    ),
+    "post-warmup instantaneous"
+  )
+
+  # 2. Empty unused component stays valid when active component has post-warmup obs
+  od_warmup_only <- d$obs_daily
+  od_warmup_only$flow_cfs[-seq_len(365L)] <- NA_real_
+  ctx_inst_only <- prepare_model_context(
+    p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+    obs_daily = od_warmup_only, obs_inst = d$obs_inst, forcing_raw = d$forcing_raw,
+    upflow = d$upflow, obj_fun = "NULL_kge", n_zones = d$n_zones,
+    cu_zones = d$cu_zones, obj_funs_env = env
+  )
+  expect_true(is.finite(model_wrapper(p_mid, ctx = ctx_inst_only)), "NULL_kge succeeds with empty post-warmup daily")
+
+  # Unused inst <= 365 days stays valid for daily-only objective, rejected for combined objective
+  ctx_daily_only <- prepare_model_context(
+    p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+    obs_daily = d$obs_daily, obs_inst = oi_short, forcing_raw = d$forcing_raw,
+    upflow = d$upflow, obj_fun = "kge_NULL", n_zones = d$n_zones,
+    cu_zones = d$cu_zones, obj_funs_env = env
+  )
+  expect_identical(nrow(ctx_daily_only$results_inst_template), 0L)
+  expect_true(is.finite(model_wrapper(p_mid, ctx = ctx_daily_only)), "kge_NULL succeeds with short unused inst")
+
+  expect_error(
+    prepare_model_context(
+      p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+      obs_daily = d$obs_daily, obs_inst = oi_short, forcing_raw = d$forcing_raw,
+      upflow = d$upflow, obj_fun = "lognse_kge", n_zones = d$n_zones,
+      cu_zones = d$cu_zones, obj_funs_env = env
+    ),
+    "post-warmup instantaneous"
+  )
+
+  # 3. Unpadded observations starting after day 365 are kept intact (filtered by .day_idx > 365)
+  od_late <- d$obs_daily[400:600, , drop = FALSE]
+  ctx_late <- prepare_model_context(
+    p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+    obs_daily = od_late, obs_inst = NULL, forcing_raw = d$forcing_raw,
+    upflow = d$upflow, obj_fun = "kge_NULL", n_zones = d$n_zones,
+    cu_zones = d$cu_zones, obj_funs_env = env
+  )
+  expect_identical(nrow(ctx_late$results_daily_template), nrow(od_late))
+  expect_identical(ctx_late$daily_sim_idx[1L], 400L)
+})
+
+test_that("Multi-CU model_wrapper() subtracts summed net diversions once (no double-counted qnat)", {
+  d <- load_basin_data("2zone", "SFLN2")
+  env <- load_obj_funs(R_DIR)
+  # Use 3-year slice (> 365-day warmup and consuse spin-up) for fast multi-CU verification
+  n_keep_inst <- 365L * 3L * 4L
+  f_base <- lapply(d$forcing_raw, function(df) df[seq_len(n_keep_inst), , drop = FALSE])
+  f_2cu <- list(
+    "SFLN2-1" = f_base[["SFLN2-1"]],
+    "SFLN2-2" = f_base[["SFLN2-2"]],
+    "SFLN2-CU1" = f_base[["SFLN2-CU"]],
+    "SFLN2-CU2" = f_base[["SFLN2-CU"]]
+  )
+
+  # Populate all calibrated -99 sentinel parameters with valid midpoints from pars_limits.csv
+  p_mid <- (d$lower + d$upper) / 2
+  base_valid <- update_params(p_mid, names(p_mid), d$default_pars)
+  base_valid <- update_cu_params(base_valid, "SFLN2-1", "SFLN2-CU")
+  base_valid$p_name <- NULL
+
+  # Split SFLN2-CU rows into two CU zones with half zone_area and half area_km2 each
+  cu_rows <- base_valid[base_valid$zone == "SFLN2-CU", , drop = FALSE]
+  cu1 <- cu_rows; cu1$zone <- "SFLN2-CU1"
+  cu2 <- cu_rows; cu2$zone <- "SFLN2-CU2"
+  for (nm in c("zone_area", "area_km2")) {
+    cu1$value[cu1$name == nm] <- cu1$value[cu1$name == nm] * 0.5
+    cu2$value[cu2$name == nm] <- cu2$value[cu2$name == nm] * 0.5
+  }
+  pars_2cu <- rbind(base_valid[base_valid$zone != "SFLN2-CU", , drop = FALSE], cu1, cu2)
+  pars_2cu <- pars_2cu[order(pars_2cu$zone, pars_2cu$name), , drop = FALSE]
+  rownames(pars_2cu) <- NULL
+
+  # Case A: zero crop ET coefficients in both CU zones => qdiv = qrfout = 0 => flow == qnat (not 2*qnat)
+  pars_zero <- pars_2cu
+  pars_zero$value[pars_zero$type == "consuse" & grepl("^peadj_cu_", pars_zero$name)] <- 0
+  p_empty <- numeric(0L)
+  names(p_empty) <- character(0L)
+
+  res_nocu <- model_wrapper(
+    p = p_empty, p_names = character(0L), dt_hours = 6L, default_pars = pars_zero,
+    obs_daily = d$obs_daily, obs_inst = d$obs_inst, forcing_raw = f_2cu,
+    upflow = NULL, obj_fun = "kge_NULL", n_zones = 4L, cu_zones = character(0L),
+    return_flow = TRUE, obj_funs_env = env
+  )
+  res_2cu_zero <- model_wrapper(
+    p = p_empty, p_names = character(0L), dt_hours = 6L, default_pars = pars_zero,
+    obs_daily = d$obs_daily, obs_inst = d$obs_inst, forcing_raw = f_2cu,
+    upflow = NULL, obj_fun = "kge_NULL", n_zones = 4L, cu_zones = c("SFLN2-CU1", "SFLN2-CU2"),
+    return_flow = TRUE, obj_funs_env = env
+  )
+  expect_equal(res_2cu_zero$sim_flow_cfs, res_nocu$sim_flow_cfs, tolerance = 1e-10,
+               info = "Two zero-diversion CU zones must equal qnat, not 2*qnat")
+
+  # Case B: active diversions in both CU zones => flow == qnat - sum(qdiv - qrfout)
+  res_2cu_act <- model_wrapper(
+    p = p_empty, p_names = character(0L), dt_hours = 6L, default_pars = pars_2cu,
+    obs_daily = d$obs_daily, obs_inst = d$obs_inst, forcing_raw = f_2cu,
+    upflow = NULL, obj_fun = "kge_NULL", n_zones = 4L, cu_zones = c("SFLN2-CU1", "SFLN2-CU2"),
+    return_flow = TRUE, obj_funs_env = env
+  )
+  # Directly verify against consuse() outputs on the same natural flow
+  pars_mirrored <- update_cu_params(pars_2cu, "SFLN2-1", c("SFLN2-CU1", "SFLN2-CU2"))
+  f_adj <- nwsrfsr::fa_nwrfc(6L, f_2cu, pars_mirrored)
+  sim_raw <- nwsrfsr::sac_snow_uh(6L, f_adj, pars_mirrored)
+  sim_ave <- inst_to_ave(f_adj, sim_raw)
+  pet_raw <- f_adj[[1L]]$pet_mm
+  sim_ave$pet <- fill_na_locf(c(pet_raw[-1L], NA_real_))
+  dk <- make_date_key(sim_ave, c("year", "month", "day"))
+  uk <- sort(unique(dk))
+  gid <- match(dk, uk)
+  first_d <- match(uk, dk)
+  cu_in <- data.frame(
+    year = sim_ave$year[first_d], month = sim_ave$month[first_d], day = sim_ave$day[first_d],
+    flow = as.numeric(rowsum(sim_ave$sim_flow_cfs, gid, reorder = TRUE)) / tabulate(gid),
+    pet = as.numeric(rowsum(sim_ave$pet, gid, reorder = TRUE)),
+    stringsAsFactors = FALSE
+  )
+  cu_raw <- nwsrfsr::consuse(cu_in, pars_mirrored)
+  expected_qadj <- cu_in$flow - ((cu_raw[["SFLN2-CU1"]]$qdiv - cu_raw[["SFLN2-CU1"]]$qrfout) +
+                                 (cu_raw[["SFLN2-CU2"]]$qdiv - cu_raw[["SFLN2-CU2"]]$qrfout))
+  expect_true(any(abs(cu_in$flow - expected_qadj) > 1e-3), "CU zones actually diverted flow")
+  expect_equal(res_2cu_act$sim_flow_cfs, expected_qadj[-seq_len(365L)], tolerance = 1e-10)
+})
+
+test_that("run-controller.R --overwrite preserves existing results when input validation fails", {
+  tmp <- tempfile("overwrite_safe_")
+  dir.create(tmp, recursive = TRUE)
+  on.exit(unlink(tmp, recursive = TRUE, force = TRUE), add = TRUE)
+
+  copy_basin_inputs(REPO_ROOT, "1zone", "FSSO3", tmp)
+  basin_dir <- file.path(tmp, "FSSO3")
+  existing_dir <- file.path(basin_dir, "results_por_01")
+  dir.create(existing_dir, recursive = TRUE)
+  sentinel_file <- file.path(existing_dir, "pars_optimal.csv")
+  writeLines("sentinel_keep", sentinel_file)
+
+  # Remove a required input so run-controller.R fails during Input Setup
+  unlink(file.path(basin_dir, "pars_limits.csv"))
+
+  rc <- file.path(REPO_ROOT, "run-controller.R")
+  r_ov <- run_rscript(c(
+    rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL",
+    "--iterations", "10", "--num_cores", "1", "--overwrite"
+  ))
+  expect_true(r_ov$status != 0L, "Failed run exits non-zero when pars_limits.csv is missing")
+  expect_true(file.exists(sentinel_file), "Existing pars_optimal.csv is preserved after failed --overwrite")
+  expect_identical(readLines(sentinel_file), "sentinel_keep")
+
+  # Without --overwrite, a failed run must also not create an empty results_por_02 directory
+  r_new <- run_rscript(c(
+    rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL",
+    "--iterations", "10", "--num_cores", "1"
+  ))
+  expect_true(r_new$status != 0L, "Failed non-overwrite run exits non-zero")
+  expect_false(dir.exists(file.path(basin_dir, "results_por_02")),
+               "No empty results_por_02 directory created on input failure")
+})
