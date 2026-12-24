@@ -104,7 +104,31 @@ run_rscript <- function(args, wd = NULL, env = character(0L)) {
     setwd(wd)
     on.exit(setwd(old_wd), add = TRUE)
   }
-  out <- suppressWarnings(system2(rscript, args = shQuote(args), env = env, stdout = TRUE, stderr = TRUE))
+
+  # Set child environment variables via Sys.setenv() rather than system2(..., env = ...),
+  # because base::system2() on Windows only supports env for commands that accept
+  # VAR=VAL command-line arguments and fails with status 5 on Rscript.exe.
+  if (length(env) > 0L) {
+    if (!is.null(names(env)) && all(nzchar(names(env)))) {
+      env_names <- names(env)
+      env_vals <- unname(as.character(env))
+    } else {
+      eq_pos <- regexpr("=", env, fixed = TRUE)
+      if (any(eq_pos < 2L)) stop("Invalid env specification in run_rscript()", call. = FALSE)
+      env_names <- substr(env, 1L, eq_pos - 1L)
+      env_vals <- substr(env, eq_pos + 1L, nchar(env))
+    }
+    old_env <- Sys.getenv(env_names, unset = NA_character_, names = TRUE)
+    do.call(Sys.setenv, as.list(stats::setNames(env_vals, env_names)))
+    on.exit({
+      to_unset <- names(old_env)[is.na(old_env)]
+      to_restore <- old_env[!is.na(old_env)]
+      if (length(to_unset) > 0L) Sys.unsetenv(to_unset)
+      if (length(to_restore) > 0L) do.call(Sys.setenv, as.list(to_restore))
+    }, add = TRUE)
+  }
+
+  out <- suppressWarnings(system2(rscript, args = shQuote(args), stdout = TRUE, stderr = TRUE))
   status <- attr(out, "status")
   if (is.null(status)) status <- 0L
   list(status = as.integer(status), output = out)
