@@ -169,7 +169,9 @@ process_basin_cv <- function(basin, basin_seed) {
   cv_results_runs <- rbind_dfs(cv_results_runs_list)
 
   # Select best run per fold by sum of monthly NKGE across calibration + validation periods
-  cv_results_best <- vapply(unique_cv, function(f) {
+  cv_results_best <- character(length(unique_cv))
+  for (k in seq_along(unique_cv)) {
+    f <- unique_cv[k]
     f_runs <- unique(cv_results_runs$run[cv_results_runs$fold == f])
     scores <- vapply(f_runs, function(r_name) {
       sub_r <- cv_results_runs[cv_results_runs$fold == f & cv_results_runs$run == r_name, , drop = FALSE]
@@ -183,18 +185,15 @@ process_basin_cv <- function(basin, basin_seed) {
       }
       tot
     }, numeric(1L))
-    f_runs[which.max(scores)]
-  }, character(1L))
+    finite_idx <- which(is.finite(scores))
+    if (length(finite_idx) == 0L) {
+      cat("\t!!Skipping ", basin, " as CV fold ", f, " has no finite KGE score!!\n", sep = "")
+      return(invisible(NULL))
+    }
+    cv_results_best[k] <- f_runs[finite_idx[which.max(scores[finite_idx])]]
+  }
   cv_results_runs_best <- cv_results_runs[cv_results_runs$run %in% cv_results_best, , drop = FALSE]
   rownames(cv_results_runs_best) <- NULL
-
-  cat("\tUsing the following CV best runs: ", paste(cv_results_best, collapse = ", "), "\n")
-
-  if (delete_dir) {
-    for (d_dir in setdiff(cv_results_dir, cv_results_best)) {
-      unlink(file.path(basin_dir, d_dir), recursive = TRUE, force = TRUE)
-    }
-  }
 
   por_results_runs_list <- lapply(por_results_dir, function(por_run) {
     calib <- read_csv_df(file.path(basin_dir, por_run, "optimal_daily.csv"))
@@ -214,16 +213,26 @@ process_basin_cv <- function(basin, basin_seed) {
       1 / (2 - KGE(sm$sim_flow_cfs, sm$flow_cfs))
     }, numeric(1L)))
   }, numeric(1L))
-  por_results_best <- por_run_names[which.max(por_scores)]
+  por_finite_idx <- which(is.finite(por_scores))
+  if (length(por_finite_idx) == 0L) {
+    cat("\t!!Skipping ", basin, " as no finite POR KGE score exists!!\n", sep = "")
+    return(invisible(NULL))
+  }
+  por_results_best <- por_run_names[por_finite_idx[which.max(por_scores[por_finite_idx])]]
   por_results_runs_best <- por_results_runs[por_results_runs$run == por_results_best, , drop = FALSE]
   por_results_runs_best$wyear <- ifelse(
     por_results_runs_best$month >= 10L, por_results_runs_best$year + 1L, por_results_runs_best$year
   )
   rownames(por_results_runs_best) <- NULL
 
+  cat("\tUsing the following CV best runs: ", paste(cv_results_best, collapse = ", "), "\n")
   cat("\tUsing the following POR best run: ", por_results_best, "\n\n")
 
+  # Only perform --cleanup after both CV and POR winners are verified valid
   if (delete_dir) {
+    for (d_dir in setdiff(cv_results_dir, cv_results_best)) {
+      unlink(file.path(basin_dir, d_dir), recursive = TRUE, force = TRUE)
+    }
     for (d_dir in setdiff(por_results_dir, por_results_best)) {
       unlink(file.path(basin_dir, d_dir), recursive = TRUE, force = TRUE)
     }
@@ -250,9 +259,10 @@ process_basin_cv <- function(basin, basin_seed) {
       wy_v <- ifelse(subdaily_valid$month >= 10L, subdaily_valid$year + 1L, subdaily_valid$year)
       keep <- wy_v > 1981L & !is.na(subdaily_valid$flow_cfs) & subdaily_valid$flow_cfs >= peak_th
       subdaily_valid <- subdaily_valid[keep, , drop = FALSE]
-      subdaily_valid$period <- "valid"
-      subdaily_valid$run <- fold_run
-      subdaily_valid$fold <- fold
+      n_sub <- nrow(subdaily_valid)
+      subdaily_valid$period <- rep("valid", n_sub)
+      subdaily_valid$run <- rep(fold_run, n_sub)
+      subdaily_valid$fold <- rep(fold, n_sub)
       cv_95_list[[k]] <- subdaily_valid
     }
     cv_results_runs_best_95th <- rbind_dfs(cv_95_list)
@@ -267,8 +277,9 @@ process_basin_cv <- function(basin, basin_seed) {
       !is.na(por_results_runs_best_95th$flow_cfs) &
       por_results_runs_best_95th$flow_cfs >= peak_th
     por_results_runs_best_95th <- por_results_runs_best_95th[keep_por95, , drop = FALSE]
-    por_results_runs_best_95th$period <- "calb"
-    por_results_runs_best_95th$run <- por_results_best
+    n_por95 <- nrow(por_results_runs_best_95th)
+    por_results_runs_best_95th$period <- rep("calb", n_por95)
+    por_results_runs_best_95th$run <- rep(por_results_best, n_por95)
     rownames(por_results_runs_best_95th) <- NULL
   } else {
     cv_results_runs_best_95th <- cv_results_runs_best[

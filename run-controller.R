@@ -237,11 +237,28 @@ if (n_zones == 0L) {
   zones <- NULL
 }
 
-# Verify observed flow exists in the calibration period
-if (!grepl("_NULL$", obj_fun) && sum(!is.na(obs_inst$flow_cfs)) <= 1L) {
-  stop("There is no observed instantaneous flow data within calibration period, exiting", call. = FALSE)
-} else if (!grepl("^NULL_", obj_fun) && sum(!is.na(obs_daily$flow_cfs)) <= 1L) {
-  stop("There is no observed daily flow data within calibration period, exiting", call. = FALSE)
+# Verify post-warmup observed flow exists in the calibration period for active components
+warmup_daily <- 365L
+warmup_inst <- as.integer(365L * (24L / dt_hours))
+if (!grepl("_NULL$", obj_fun)) {
+  post_inst <- if (!is.null(obs_inst) && nrow(obs_inst) > warmup_inst) {
+    obs_inst$flow_cfs[-seq_len(warmup_inst)]
+  } else {
+    numeric(0L)
+  }
+  if (sum(!is.na(post_inst)) <= 1L) {
+    stop("There is no observed instantaneous flow data within post-warmup calibration period, exiting", call. = FALSE)
+  }
+}
+if (!grepl("^NULL_", obj_fun)) {
+  post_daily <- if (nrow(obs_daily) > warmup_daily) {
+    obs_daily$flow_cfs[-seq_len(warmup_daily)]
+  } else {
+    numeric(0L)
+  }
+  if (sum(!is.na(post_daily)) <= 1L) {
+    stop("There is no observed daily flow data within post-warmup calibration period, exiting", call. = FALSE)
+  }
 }
 
 # Test objective function before starting workers

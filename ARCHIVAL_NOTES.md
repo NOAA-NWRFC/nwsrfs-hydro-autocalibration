@@ -28,18 +28,19 @@ The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to 
 
 ### Numerical / Scientific Fixes
 
-- **Instantaneous warmup slicing ([R/wrappers.R](R/wrappers.R)):** Fixed `[-(1:365 * 4)]` operator precedence (which previously dropped every 4th row `4, 8, ..., 1460` instead of the full first year) to drop the complete 1-year warmup `1:(365 * 4)` (`1:1460`). Note: on the bundled `SFLN2` and `SAKW1` example basins, instantaneous observations start after the warmup year so baseline objective scores were unaffected, whereas basins with year-1 instantaneous data are now handled properly.
+- **Warmup exclusion ([R/wrappers.R](R/wrappers.R), [run-controller.R](run-controller.R)):** Fixed `[-(1:365 * 4)]` operator precedence (which previously dropped every 4th row `4, 8, ..., 1460` instead of the full first year) and switched both daily and instantaneous warmup exclusion to simulation-index filtering (`.day_idx > 365`, `.inst_idx > 365 * (24 / dt_hours)`), rejecting insufficient post-warmup observations for active objective components while allowing unused `NULL` components to remain empty.
+- **Multi-CU natural flow double-counting ([R/wrappers.R](R/wrappers.R), [postprocess.R](postprocess.R)):** Fixed multi-CU aggregation (which previously summed `qadj = qnat + qrfout - qdiv` across CU zones, multiplying `qnat` by the number of CU zones in daily flow while instantaneous flow subtracted net diversions only once) to sum net diversions `qdiv - qrfout` across CU zones and subtract them from the original daily `qnat` once. Single-CU basins (`SFLN2`) are unchanged.
 - **Console progress metric slicing ([R/wrappers.R](R/wrappers.R)):** Removed the duplicate `[-(1:365 * 4)]` slice applied to already-daily progress simulations in `ep_dds()`.
 - **KGE / KGElf weight forwarding ([R/obj_fun.R](R/obj_fun.R)):** Moved `s = s` inside `KGE(..., s = s)` and `KGElf(..., s = s)` (previously passed to `with()` and silently ignored).
 
 ### Correctness, Edge-Case, and Windows Fixes
 
 - **POR validation loop index ([cv-plots.R](cv-plots.R)):** Fixed `por_results_dir[i]` (stale index from the CV loop) to validate each POR directory independently.
+- **Non-finite CV/POR scores with `--cleanup` and empty Q95 subsets ([cv-plots.R](cv-plots.R)):** Guarded `which.max()` when all candidate runs in a CV fold or POR have non-finite monthly KGE so `--cleanup` never deletes POR/CV runs without a valid winner (skipping the basin with a diagnostic instead), and sized Q95 metadata columns (`period`, `run`, `fold`) to `nrow()` so zero-row high-flow subsets are omitted cleanly.
 - **Windows drive-letter colons in `run_settings.txt` ([cv-plots.R](cv-plots.R)):** Replaced `read.table(..., sep = ":")` (which broke on `Input Directory: C:\...`) with anchored `^Objective Function:` line parsing.
-- **Multi-CU aggregation ([R/wrappers.R](R/wrappers.R)):** Fixed broken `.id = "zone"` in multi-CU aggregation and replaced with base `rowsum()` over sorted date keys.
 - **Multiple `--run` values ([postprocess.R](postprocess.R)):** Fixed `if (!is.na(run_dirs))` (error on length > 1 in R >= 4.2) to `if (!all(is.na(run_dirs)))`.
 - **CV forcing lookup ([run-controller.R](run-controller.R), [postprocess.R](postprocess.R)):** Replaced reliance on the leftover `zone` loop variable with explicit lookup of `^forcing_validation_cv_<fold>_.*\.csv$`.
-- **Plot edge cases ([R/plots.R](R/plots.R)):** Guarded burn-in slicing when `nrow(f_trace) <= 100`, replaced ignored `labs(main = ...)` with `title = ...`, replaced invalid `theme(legend.position = "best")` with `"right"`, and guarded zero-range parameters when normalizing `p_trace`.
+- **Plot edge cases ([R/plots.R](R/plots.R), [postprocess.R](postprocess.R)):** Guarded burn-in slicing when `nrow(f_trace) <= 100`, zero-range parameters in `plot_param_trajectories()`, zero-row daily frames in `output_plots()`, all-zero flows in the `plot_daily_cyclical()` log panel, and non-finite monthly NSE/PBIAS in `plot_monthly()`.
 - **Resource teardown & safety:** Added `on.exit(stopCluster(...))` in [R/wrappers.R](R/wrappers.R) and [cv-plots.R](cv-plots.R), `on.exit(dev.off())` on all graphics devices in [R/plots.R](R/plots.R), and `on.exit(sink())` in [run-controller.R](run-controller.R) so Windows never retains open file handles or orphaned PSOCK workers after an error.
 - **Per-iteration worker seed check ([run-controller.R](run-controller.R)):** Checks worker RNG stream distinctness within each outer check-in instead of flattening across iterations.
 - **Other cleanups:** Explicitly set `results_inst <- NULL` when `obs_inst` is absent; anchored results directory regexes (`^results_`); stopped creating empty `plots_valid/` directories on POR runs; fixed `resolve_num_cores()` so `--num_cores 1` is respected on 2-core CI runners; fixed `cv-plots.R` to always run a fixed total of `--n_boot` (default 8,000) draws split across workers instead of scaling total draws with core count; aligned `--overwrite` docs in [README.md](README.md) with actual `_01` overwrite behavior.
@@ -81,7 +82,7 @@ All validation checks ran against isolated scratch copies, leaving existing `run
 
 ### CRAN `nwsrfsr 1.0.3` vs. GitHub `nwsrfsr 1.1.1`
 
-The full test suite ([tests/run-tests.R](tests/run-tests.R), 19 tests) and `test-parallel.R` (`FORK` and `PSOCK`) passed completely on both CRAN `nwsrfsr 1.0.3` (29.5 s) and GitHub `nwsrfsr` tag `v1.1.1` (22.4 s). Direct model comparison on Aug 12 optimal parameters:
+The full test suite ([tests/run-tests.R](tests/run-tests.R), 26 tests) and `test-parallel.R` (`FORK` and `PSOCK`) passed completely on both CRAN `nwsrfsr 1.0.3` (31.9 s) and GitHub `nwsrfsr` tag `v1.1.1` (24.6 s). Direct model comparison on Aug 12 optimal parameters:
 
 | Basin | `1.0.3` Obj | `1.1.1` Obj | Max Daily Flow Diff | Notes |
 | --- | ---: | ---: | ---: | --- |

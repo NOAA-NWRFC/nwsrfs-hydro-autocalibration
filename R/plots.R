@@ -113,7 +113,9 @@ plot_scatter <- function(x, filepath) {
 
   grDevices::pdf(filepath, width = 6, height = 6)
   on.exit(grDevices::dev.off(), add = TRUE)
-  lim <- range(c(df$flow_cfs, df$sim_flow_cfs), na.rm = TRUE)
+  fin_vals <- c(df$flow_cfs, df$sim_flow_cfs)
+  fin_vals <- fin_vals[is.finite(fin_vals)]
+  lim <- if (length(fin_vals) > 0L) range(fin_vals) else c(0, 1)
   graphics::par(mar = c(4.5, 5.2, 1.5, 1.5), bty = "l", las = 1)
   graphics::plot(
     df$flow_cfs, df$sim_flow_cfs,
@@ -149,7 +151,9 @@ plot_annual_hydrographs <- function(x, filepath) {
   for (wy in wyears) {
     sub_df <- daily[daily$wyear == wy, , drop = FALSE]
     sub_df <- sub_df[order(sub_df$datetime), , drop = FALSE]
-    ylim <- range(c(sub_df$flow_cfs, sub_df$sim_flow_cfs), na.rm = TRUE)
+    wy_vals <- c(sub_df$flow_cfs, sub_df$sim_flow_cfs)
+    wy_vals <- wy_vals[is.finite(wy_vals)]
+    ylim <- if (length(wy_vals) > 0L) range(wy_vals) else c(0, 1)
     ticks <- seq(
       ISOdatetime(wy - 1L, 10L, 1L, 0, 0, 0, tz = "UTC"),
       ISOdatetime(wy, 10L, 1L, 0, 0, 0, tz = "UTC"),
@@ -198,7 +202,9 @@ plot_daily_cyclical <- function(x, filepath) {
   )
   tick_lbls <- format(ticks, "%b", tz = "UTC")
   graphics::par(mfrow = c(2L, 1L), mar = c(3.0, 5.2, 2.5, 1.2), bty = "l", las = 1)
-  ylim_lin <- range(c(cyc$flow_cfs, cyc$sim_flow_cfs), na.rm = TRUE)
+  lin_vals <- c(cyc$flow_cfs, cyc$sim_flow_cfs)
+  lin_vals <- lin_vals[is.finite(lin_vals)]
+  ylim_lin <- if (length(lin_vals) > 0L) range(lin_vals) else c(0, 1)
   graphics::plot(
     cyc$plot_date, cyc$flow_cfs,
     type = "n", ylim = ylim_lin, xaxt = "n",
@@ -213,18 +219,29 @@ plot_daily_cyclical <- function(x, filepath) {
 
   pos_vals <- c(cyc$flow_cfs, cyc$sim_flow_cfs)
   pos_vals <- pos_vals[is.finite(pos_vals) & pos_vals > 0]
-  ylim_log <- range(pos_vals)
-  graphics::plot(
-    cyc$plot_date, cyc$flow_cfs,
-    type = "n", ylim = ylim_log, log = "y", xaxt = "n",
-    main = "log scale", xlab = "", ylab = ""
-  )
-  graphics::mtext("Flow [cfs]", side = 2, line = 3.9, las = 0)
-  graphics::grid(nx = NA, ny = NULL, col = "gray90", lty = "solid")
-  graphics::abline(v = ticks, col = "gray92", lty = "solid")
-  graphics::lines(cyc$plot_date, cyc$sim_flow_cfs, col = "steelblue", lwd = 1.4)
-  graphics::lines(cyc$plot_date, cyc$flow_cfs, col = "black", lwd = 1.2)
-  graphics::axis(1, at = ticks, labels = tick_lbls, cex.axis = 0.85)
+  if (length(pos_vals) > 0L) {
+    ylim_log <- range(pos_vals)
+    obs_log <- ifelse(is.finite(cyc$flow_cfs) & cyc$flow_cfs > 0, cyc$flow_cfs, NA_real_)
+    sim_log <- ifelse(is.finite(cyc$sim_flow_cfs) & cyc$sim_flow_cfs > 0, cyc$sim_flow_cfs, NA_real_)
+    graphics::plot(
+      cyc$plot_date, rep(ylim_log[1L], nrow(cyc)),
+      type = "n", ylim = ylim_log, log = "y", xaxt = "n",
+      main = "log scale", xlab = "", ylab = ""
+    )
+    graphics::mtext("Flow [cfs]", side = 2, line = 3.9, las = 0)
+    graphics::grid(nx = NA, ny = NULL, col = "gray90", lty = "solid")
+    graphics::abline(v = ticks, col = "gray92", lty = "solid")
+    graphics::lines(cyc$plot_date, sim_log, col = "steelblue", lwd = 1.4)
+    graphics::lines(cyc$plot_date, obs_log, col = "black", lwd = 1.2)
+    graphics::axis(1, at = ticks, labels = tick_lbls, cex.axis = 0.85)
+  } else {
+    graphics::plot.new()
+    graphics::plot.window(xlim = c(0, 1), ylim = c(0, 1))
+    graphics::box(bty = "l")
+    graphics::title(main = "log scale")
+    graphics::mtext("Flow [cfs]", side = 2, line = 3.9, las = 0)
+    graphics::text(0.5, 0.5, "No positive finite flows available for log scale", col = "gray40")
+  }
   invisible(filepath)
 }
 
@@ -260,7 +277,9 @@ plot_monthly <- function(x, filepath) {
   x_pos <- seq_len(nrow(mthly))
   graphics::par(mfrow = c(2L, 1L), mar = c(3.2, 5.2, 2.5, 4.5), bty = "l", las = 1)
 
-  ylim1 <- range(c(mthly$flow_cfs, mthly$sim_flow_cfs), na.rm = TRUE)
+  m_vals <- c(mthly$flow_cfs, mthly$sim_flow_cfs)
+  m_vals <- m_vals[is.finite(m_vals)]
+  ylim1 <- if (length(m_vals) > 0L) range(m_vals) else c(0, 1)
   graphics::plot(
     x_pos, mthly$flow_cfs,
     type = "n", ylim = ylim1, xaxt = "n",
@@ -274,11 +293,14 @@ plot_monthly <- function(x, filepath) {
   graphics::axis(1, at = x_pos, labels = m_labels, cex.axis = 0.85)
 
   # Panel 2: PBIAS bars on left axis, NSE line on right axis (exact x-alignment via xaxs = "i")
-  pb_lim <- range(c(0, mthly$pbias), na.rm = TRUE)
+  pb_vals <- mthly$pbias
+  pb_vals[!is.finite(pb_vals)] <- NA_real_
+  pb_fin <- pb_vals[is.finite(pb_vals)]
+  pb_lim <- if (length(pb_fin) > 0L) range(c(0, pb_fin)) else c(-1, 1)
   pb_pad <- max(diff(pb_lim) * 0.08, 1)
   pb_lim <- c(pb_lim[1L] - pb_pad, pb_lim[2L] + pb_pad)
   bp <- graphics::barplot(
-    mthly$pbias,
+    pb_vals,
     names.arg = rep("", nrow(mthly)),
     col = "gray45",
     border = NA,
@@ -291,11 +313,14 @@ plot_monthly <- function(x, filepath) {
   graphics::mtext("PBIAS (bars) [%]", side = 2, line = 3.6, las = 0)
   graphics::abline(h = 0, col = "gray60", lty = "dashed")
   graphics::par(new = TRUE)
-  nse_lim <- range(mthly$nse, na.rm = TRUE)
+  nse_vals <- mthly$nse
+  nse_vals[!is.finite(nse_vals)] <- NA_real_
+  nse_fin <- nse_vals[is.finite(nse_vals)]
+  nse_lim <- if (length(nse_fin) > 0L) range(nse_fin) else c(0, 1)
   nse_pad <- max(diff(nse_lim) * 0.08, 0.05)
   nse_lim <- c(nse_lim[1L] - nse_pad, nse_lim[2L] + nse_pad)
   graphics::plot(
-    bp_x, mthly$nse,
+    bp_x, nse_vals,
     type = "o", pch = 16, cex = 0.75, lwd = 1.5, col = "black",
     xlim = bp_usr[1L:2L], ylim = nse_lim, xaxs = "i",
     axes = FALSE, xlab = "", ylab = ""

@@ -69,6 +69,10 @@ write_table_csv <- function(df, path) {
 }
 
 output_plots <- function(x, p_path) {
+  if (is.null(x) || nrow(x) == 0L) {
+    message("No complete daily obs/sim pairs for ", p_path, "; skipping plots")
+    return(invisible(NULL))
+  }
   plot_scatter(x, file.path(p_path, "scatter.pdf"))
   plot_annual_hydrographs(x, file.path(p_path, "annual_hydrographs.pdf"))
   plot_daily_cyclical(x, file.path(p_path, "daily_cyclical.pdf"))
@@ -308,24 +312,30 @@ for (basin in basins) {
       optimal_cu_states <- nwsrfsr::consuse(cu_daily_in, optimal_pars)
 
       if (length(cu_zones) > 1L) {
+        # Each CONSUSE zone's qadj includes the full basin qnat (qadj = qnat + qrfout - qdiv).
+        # Match original daily flow by date and subtract summed net diversions once.
         cu_all <- rbind_dfs(optimal_cu_states)
         cu_key <- make_date_key(cu_all, c("year", "month", "day"))
-        cu_uniq_k <- sort(unique(cu_key))
-        cu_gid <- match(cu_key, cu_uniq_k)
-        cu_first <- match(cu_uniq_k, cu_key)
+        in_key <- make_date_key(cu_daily_in, c("year", "month", "day"))
+        cu_gid <- match(cu_key, in_key)
         cu_mat <- rowsum(
-          cbind(cu_all$qadj, cu_all$qdiv, cu_all$qrfout),
+          cbind(cu_all$qdiv, cu_all$qrfout),
           cu_gid,
           reorder = TRUE,
           na.rm = FALSE
         )
+        out_idx <- as.integer(rownames(cu_mat))
+        cu_qdiv <- numeric(nrow(cu_daily_in))
+        cu_qrfout <- numeric(nrow(cu_daily_in))
+        cu_qdiv[out_idx] <- as.numeric(cu_mat[, 1L])
+        cu_qrfout[out_idx] <- as.numeric(cu_mat[, 2L])
         optimal_cu_daily <- data.frame(
-          year = cu_all$year[cu_first],
-          month = cu_all$month[cu_first],
-          day = cu_all$day[cu_first],
-          qadj = as.numeric(cu_mat[, 1L]),
-          qdiv = as.numeric(cu_mat[, 2L]),
-          qrfout = as.numeric(cu_mat[, 3L]),
+          year = cu_daily_in$year,
+          month = cu_daily_in$month,
+          day = cu_daily_in$day,
+          qadj = cu_daily_in$flow - (cu_qdiv - cu_qrfout),
+          qdiv = cu_qdiv,
+          qrfout = cu_qrfout,
           stringsAsFactors = FALSE
         )
       } else {

@@ -66,3 +66,38 @@ test_that("R/plots.R renders all 7 plots using pure base R (no external plotting
     expect_true(file.size(file.path(tmp, f)) > 500, f)
   }
 })
+
+test_that("R/plots.R handles all-zero flows and non-finite monthly NSE/PBIAS without crashing", {
+  tmp <- tempfile("plot_edges_")
+  dir.create(tmp, recursive = TRUE)
+  on.exit(unlink(tmp, recursive = TRUE, force = TRUE), add = TRUE)
+
+  dts <- seq(as.Date("2000-10-01"), as.Date("2001-09-30"), by = "day")
+  mo <- as.integer(format(dts, "%m"))
+  base_df <- data.frame(
+    year = as.integer(format(dts, "%Y")),
+    month = mo,
+    day = as.integer(format(dts, "%d")),
+    stringsAsFactors = FALSE
+  )
+
+  # 1. All-zero observed and simulated flows (empty pos_vals for log panel; NaN/Inf NSE & PBIAS)
+  df_zero <- base_df
+  df_zero$flow_cfs <- 0
+  df_zero$sim_flow_cfs <- 0
+  plot_scatter(df_zero, file.path(tmp, "zero_scatter.pdf"))
+  plot_annual_hydrographs(df_zero, file.path(tmp, "zero_ann.pdf"))
+  plot_daily_cyclical(df_zero, file.path(tmp, "zero_cyc.pdf"))
+  plot_monthly(df_zero, file.path(tmp, "zero_mth.pdf"))
+
+  # 2. Constant-zero observed flow in August with positive simulated flow (pbias = Inf, nse = -Inf)
+  df_mixed <- base_df
+  df_mixed$flow_cfs <- ifelse(mo == 8L, 0, 50 + seq_len(length(dts)) %% 25)
+  df_mixed$sim_flow_cfs <- ifelse(mo == 8L, 5, df_mixed$flow_cfs * 1.1)
+  plot_daily_cyclical(df_mixed, file.path(tmp, "mixed_cyc.pdf"))
+  plot_monthly(df_mixed, file.path(tmp, "mixed_mth.pdf"))
+
+  for (f in c("zero_scatter.pdf", "zero_ann.pdf", "zero_cyc.pdf", "zero_mth.pdf", "mixed_cyc.pdf", "mixed_mth.pdf")) {
+    expect_true(file.size(file.path(tmp, f)) > 500, f)
+  }
+})

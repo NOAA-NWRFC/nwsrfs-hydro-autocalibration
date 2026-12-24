@@ -162,21 +162,22 @@ prepare_model_context <- function(p_names, dt_hours, default_pars, obs_daily, ob
     stringsAsFactors = FALSE
   )
 
-  # Align daily observations once and drop the 1-year (365-day) warmup period
+  # Align daily observations once and always exclude the 1-year (365-day) cold-start
+  # warmup by simulation day index (never silently calibrate against warmup).
   aligned_daily <- merge_by_date(sim_daily_dates, obs_daily, by = c("year", "month", "day"))
   warmup_daily <- 365L
-  if (nrow(aligned_daily) > warmup_daily) {
-    aligned_daily <- aligned_daily[-seq_len(warmup_daily), , drop = FALSE]
-  }
+  aligned_daily <- aligned_daily[aligned_daily$.day_idx > warmup_daily, , drop = FALSE]
   daily_sim_idx <- aligned_daily$.day_idx
   results_daily_template <- aligned_daily[, setdiff(names(aligned_daily), ".day_idx"), drop = FALSE]
   # Match original column order: year, month, day, sim_flow_cfs, flow_cfs, ...
   other_cols <- setdiff(names(results_daily_template), c("year", "month", "day"))
-  results_daily_template$sim_flow_cfs <- NA_real_
+  results_daily_template$sim_flow_cfs <- numeric(nrow(results_daily_template))
+  if (nrow(results_daily_template) > 0L) results_daily_template$sim_flow_cfs[] <- NA_real_
   results_daily_template <- results_daily_template[, c("year", "month", "day", "sim_flow_cfs", other_cols), drop = FALSE]
   rownames(results_daily_template) <- NULL
 
-  # Align instantaneous observations once and drop the 1-year (365 * 4 = 1460-step) warmup
+  # Align instantaneous observations once and always exclude the 1-year warmup by sim step
+  warmup_inst <- as.integer(365L * (24L / dt_hours))
   if (!is.null(obs_inst)) {
     sim_inst_dates <- data.frame(
       year = f1$year,
@@ -187,19 +188,54 @@ prepare_model_context <- function(p_names, dt_hours, default_pars, obs_daily, ob
       stringsAsFactors = FALSE
     )
     aligned_inst <- merge_by_date(sim_inst_dates, obs_inst, by = c("year", "month", "day", "hour"))
-    warmup_inst <- as.integer(365L * (24L / dt_hours))
-    if (nrow(aligned_inst) > warmup_inst) {
-      aligned_inst <- aligned_inst[-seq_len(warmup_inst), , drop = FALSE]
-    }
+    aligned_inst <- aligned_inst[aligned_inst$.inst_idx > warmup_inst, , drop = FALSE]
     inst_sim_idx <- aligned_inst$.inst_idx
     results_inst_template <- aligned_inst[, setdiff(names(aligned_inst), ".inst_idx"), drop = FALSE]
     other_inst <- setdiff(names(results_inst_template), c("year", "month", "day", "hour"))
-    results_inst_template$sim_flow_cfs <- NA_real_
+    results_inst_template$sim_flow_cfs <- numeric(nrow(results_inst_template))
+    if (nrow(results_inst_template) > 0L) results_inst_template$sim_flow_cfs[] <- NA_real_
     results_inst_template <- results_inst_template[, c("year", "month", "day", "hour", "sim_flow_cfs", other_inst), drop = FALSE]
     rownames(results_inst_template) <- NULL
   } else {
     inst_sim_idx <- NULL
     results_inst_template <- NULL
+  }
+
+  # Reject insufficient post-warmup observations for active objective components
+  # while allowing unused (NULL) components to remain empty.
+  if (!is.null(obj_fun) && nzchar(obj_fun)) {
+    uses_daily <- !grepl("^NULL_", obj_fun)
+    uses_inst <- !grepl("_NULL$", obj_fun)
+    if (uses_daily) {
+      n_obs_daily <- if ("flow_cfs" %in% names(results_daily_template)) {
+        sum(!is.na(results_daily_template$flow_cfs))
+      } else {
+        nrow(results_daily_template)
+      }
+      if (n_obs_daily <= 1L) {
+        stop(
+          "Insufficient post-warmup daily observations (", n_obs_daily,
+          ") after excluding the ", warmup_daily, "-day warmup period",
+          call. = FALSE
+        )
+      }
+    }
+    if (uses_inst) {
+      n_obs_inst <- if (!is.null(results_inst_template) && "flow_cfs" %in% names(results_inst_template)) {
+        sum(!is.na(results_inst_template$flow_cfs))
+      } else if (!is.null(results_inst_template)) {
+        nrow(results_inst_template)
+      } else {
+        0L
+      }
+      if (n_obs_inst <= 1L) {
+        stop(
+          "Insufficient post-warmup instantaneous observations (", n_obs_inst,
+          ") after excluding the ", warmup_daily, "-day warmup period",
+          call. = FALSE
+        )
+      }
+    }
   }
 
   # CU daily input template (sorted by year, month, day)
@@ -348,18 +384,22 @@ model_wrapper <- function(p, p_names = NULL, dt_hours = 6, default_pars = NULL,
     cu_out <- nwsrfsr::consuse(cu_in, pars)
 
     if (ctx$n_cu_zones > 1L) {
+      # Each CONSUSE zone's qadj includes the full basin qnat (qadj = qnat + qrfout - qdiv).
+      # Sum net diversions (qdiv - qrfout) across CU zones and subtract from qnat once.
       cu_all <- rbind_dfs(cu_out)
       cu_key <- make_date_key(cu_all, c("year", "month", "day"))
-      uniq_k <- sort(unique(cu_key))
-      gid <- match(cu_key, uniq_k)
+      in_key <- make_date_key(cu_in, c("year", "month", "day"))
+      gid <- match(cu_key, in_key)
       cu_mat <- rowsum(
-        cbind(cu_all$qadj, cu_all$qdiv, cu_all$qrfout),
+        cbind(cu_all$qdiv, cu_all$qrfout),
         gid,
         reorder = TRUE,
         na.rm = FALSE
       )
-      cu_qadj <- as.numeric(cu_mat[, 1L])
-      cu_qnetdiv <- as.numeric(cu_mat[, 2L] - cu_mat[, 3L])
+      out_idx <- as.integer(rownames(cu_mat))
+      cu_qnetdiv <- numeric(length(in_key))
+      cu_qnetdiv[out_idx] <- as.numeric(cu_mat[, 1L] - cu_mat[, 2L])
+      cu_qadj <- sim_daily_vec - cu_qnetdiv
     } else {
       cu_qadj <- cu_out$qadj
       cu_qnetdiv <- cu_out$qdiv - cu_out$qrfout

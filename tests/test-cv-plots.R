@@ -126,3 +126,89 @@ test_that("cv-plots.R skips incomplete 2nd POR dir (por_results_dir[j] regressio
   expect_true(any(grepl("Not using results_por_02", r_cv$output, fixed = TRUE)), "skipped incomplete POR_02")
   expect_true(file.size(file.path(tmp, "cv_plots", "FSSO3_CV_Plot.png")) > 5000)
 })
+
+test_that("cv-plots.R preserves runs on non-finite POR/CV scores with --cleanup and handles empty Q95 subsets", {
+  tmp <- tempfile("cv_edges_")
+  dir.create(tmp, recursive = TRUE)
+  on.exit(unlink(tmp, recursive = TRUE, force = TRUE), add = TRUE)
+
+  # Build a minimal synthetic postprocessed basin with 2 POR runs + 2 CV folds (instantaneous objective)
+  b_dir <- file.path(tmp, "TESTB")
+  dir.create(b_dir, recursive = TRUE)
+
+  dates <- seq(as.Date("1985-10-01"), as.Date("1995-09-30"), by = "day")
+  n_d <- length(dates)
+  yr <- as.integer(format(dates, "%Y"))
+  mo <- as.integer(format(dates, "%m"))
+  dy <- as.integer(format(dates, "%d"))
+  set.seed(123L)
+  obs_d <- 100 + 50 * sin(seq_len(n_d) / 30) + stats::runif(n_d, 1, 20)
+  sim_d <- obs_d * 1.05 + stats::rnorm(n_d, 0, 5)
+  full_daily <- data.frame(year = yr, month = mo, day = dy, sim_flow_cfs = sim_d, flow_cfs = obs_d)
+
+  # 6-hour inst table (1 step/day at hour 0 is sufficient for Q95 filtering)
+  full_inst <- data.frame(year = yr, month = mo, day = dy, hour = 0L,
+                          sim_flow_cfs = sim_d, flow_cfs = obs_d)
+  # Observed inst file has high peak so we can test empty Q95 validation / POR subsets
+  obs_inst_file <- data.frame(year = yr, month = mo, day = dy, hour = 0L, flow_cfs = obs_d)
+  write_csv_df(obs_inst_file, file.path(b_dir, "flow_instantaneous_TESTB.csv"))
+
+  make_run_dir <- function(name, daily_cal, daily_val = NULL, inst_cal = full_inst, inst_val = NULL) {
+    dpath <- file.path(b_dir, name)
+    dir.create(dpath, recursive = TRUE, showWarnings = FALSE)
+    writeLines("Objective Function: lognse_kge", file.path(dpath, "run_settings.txt"))
+    write_csv_df(daily_cal, file.path(dpath, "optimal_daily.csv"))
+    write_csv_df(inst_cal, file.path(dpath, "optimal_6hr_inst.csv"))
+    if (!is.null(daily_val)) write_csv_df(daily_val, file.path(dpath, "validation_daily.csv"))
+    if (!is.null(inst_val)) write_csv_df(inst_val, file.path(dpath, "validation_6hr_inst.csv"))
+  }
+
+  f1_mask <- yr >= 1988L & yr <= 1990L
+  f2_mask <- yr >= 1991L & yr <= 1993L
+  make_run_dir("results_por_01", full_daily)
+  make_run_dir("results_por_02", full_daily)
+  make_run_dir("results_cv_1_01", full_daily[!f1_mask, ], full_daily[f1_mask, ], full_inst[!f1_mask, ], full_inst[f1_mask, ])
+  make_run_dir("results_cv_2_01", full_daily[!f2_mask, ], full_daily[f2_mask, ], full_inst[!f2_mask, ], full_inst[f2_mask, ])
+
+  cvp <- file.path(REPO_ROOT, "cv-plots.R")
+
+  # 1. Constant month-8 obs in BOTH POR runs => NaN POR KGE => --cleanup must NOT delete POR or CV dirs
+  por_const <- full_daily
+  por_const$flow_cfs[por_const$month == 8L] <- 50
+  write_csv_df(por_const, file.path(b_dir, "results_por_01", "optimal_daily.csv"))
+  write_csv_df(por_const, file.path(b_dir, "results_por_02", "optimal_daily.csv"))
+
+  r_por_nan <- run_rscript(c(cvp, "--dir", tmp, "--basins", "TESTB", "--cleanup", "--num_cores", "1", "--n_boot", "20", "--seed", "1"))
+  expect_identical(r_por_nan$status, 0L, paste(r_por_nan$output, collapse = "\n"))
+  expect_true(any(grepl("no finite POR KGE score", r_por_nan$output, fixed = TRUE)))
+  expect_true(dir.exists(file.path(b_dir, "results_por_01")), "POR_01 preserved when all POR scores NaN")
+  expect_true(dir.exists(file.path(b_dir, "results_por_02")), "POR_02 preserved when all POR scores NaN")
+  expect_true(dir.exists(file.path(b_dir, "results_cv_1_01")), "CV_1 preserved when POR scores NaN")
+
+  # Restore valid POR runs; make CV fold 1 month 8 constant => NaN CV fold score => skip cleanly without deleting
+  write_csv_df(full_daily, file.path(b_dir, "results_por_01", "optimal_daily.csv"))
+  write_csv_df(full_daily, file.path(b_dir, "results_por_02", "optimal_daily.csv"))
+  cv1_const <- full_daily[!f1_mask, ]
+  cv1_const$flow_cfs[cv1_const$month == 8L] <- 50
+  write_csv_df(cv1_const, file.path(b_dir, "results_cv_1_01", "optimal_daily.csv"))
+
+  r_cv_nan <- run_rscript(c(cvp, "--dir", tmp, "--basins", "TESTB", "--cleanup", "--num_cores", "1", "--n_boot", "20", "--seed", "2"))
+  expect_identical(r_cv_nan$status, 0L, paste(r_cv_nan$output, collapse = "\n"))
+  expect_true(any(grepl("no finite KGE score", r_cv_nan$output, fixed = TRUE)))
+  expect_true(dir.exists(file.path(b_dir, "results_por_01")))
+  expect_true(dir.exists(file.path(b_dir, "results_cv_1_01")))
+
+  # 2. Restore valid CV fold 1, but make BOTH fold 1 validation inst and POR inst stay strictly below Q95 threshold
+  write_csv_df(full_daily[!f1_mask, ], file.path(b_dir, "results_cv_1_01", "optimal_daily.csv"))
+  low_inst_val1 <- full_inst[f1_mask, ]
+  low_inst_val1$flow_cfs <- 1
+  write_csv_df(low_inst_val1, file.path(b_dir, "results_cv_1_01", "validation_6hr_inst.csv"))
+  low_inst_por <- full_inst
+  low_inst_por$flow_cfs <- 1
+  write_csv_df(low_inst_por, file.path(b_dir, "results_por_01", "optimal_6hr_inst.csv"))
+  write_csv_df(low_inst_por, file.path(b_dir, "results_por_02", "optimal_6hr_inst.csv"))
+
+  r_q95_empty <- run_rscript(c(cvp, "--dir", tmp, "--basins", "TESTB", "--num_cores", "1", "--n_boot", "50", "--seed", "3"))
+  expect_identical(r_q95_empty$status, 0L, paste(r_q95_empty$output, collapse = "\n"))
+  expect_true(file.size(file.path(tmp, "cv_plots", "TESTB_CV_Plot.png")) > 5000)
+})

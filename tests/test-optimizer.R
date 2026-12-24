@@ -250,3 +250,158 @@ test_that("run-controller.R --seed is bit-for-bit reproducible across FORK and P
   expect_true(file.size(file.path(out1, "plots", "objfun_trace.pdf")) > 500)
   expect_true(file.size(file.path(out1, "plots", "trajectories_best.pdf")) > 500)
 })
+
+test_that("prepare_model_context() excludes warmup by sim index and rejects short active records", {
+  d <- load_basin_data("1zone", "FSSO3")
+  env <- load_obj_funs(R_DIR)
+  p_mid <- (d$lower + d$upper) / 2
+
+  # 1. Record <= 365 days must NOT silently retain warmup for active daily or inst objectives
+  f_short <- lapply(d$forcing_raw, function(df) df[seq_len(365L * 4L), , drop = FALSE])
+  od_short <- d$obs_daily[seq_len(365L), , drop = FALSE]
+  oi_short <- d$obs_inst[seq_len(365L * 4L), , drop = FALSE]
+
+  expect_error(
+    prepare_model_context(
+      p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+      obs_daily = od_short, obs_inst = oi_short, forcing_raw = f_short,
+      upflow = d$upflow, obj_fun = "kge_NULL", n_zones = d$n_zones,
+      cu_zones = d$cu_zones, obj_funs_env = env
+    ),
+    "post-warmup daily"
+  )
+  expect_error(
+    prepare_model_context(
+      p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+      obs_daily = od_short, obs_inst = oi_short, forcing_raw = f_short,
+      upflow = d$upflow, obj_fun = "NULL_kge", n_zones = d$n_zones,
+      cu_zones = d$cu_zones, obj_funs_env = env
+    ),
+    "post-warmup instantaneous"
+  )
+
+  # 2. Empty unused component stays valid when active component has post-warmup obs
+  od_warmup_only <- d$obs_daily
+  od_warmup_only$flow_cfs[-seq_len(365L)] <- NA_real_
+  ctx_inst_only <- prepare_model_context(
+    p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+    obs_daily = od_warmup_only, obs_inst = d$obs_inst, forcing_raw = d$forcing_raw,
+    upflow = d$upflow, obj_fun = "NULL_kge", n_zones = d$n_zones,
+    cu_zones = d$cu_zones, obj_funs_env = env
+  )
+  expect_true(is.finite(model_wrapper(p_mid, ctx = ctx_inst_only)), "NULL_kge succeeds with empty post-warmup daily")
+
+  # Unused inst <= 365 days stays valid for daily-only objective, rejected for combined objective
+  ctx_daily_only <- prepare_model_context(
+    p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+    obs_daily = d$obs_daily, obs_inst = oi_short, forcing_raw = d$forcing_raw,
+    upflow = d$upflow, obj_fun = "kge_NULL", n_zones = d$n_zones,
+    cu_zones = d$cu_zones, obj_funs_env = env
+  )
+  expect_identical(nrow(ctx_daily_only$results_inst_template), 0L)
+  expect_true(is.finite(model_wrapper(p_mid, ctx = ctx_daily_only)), "kge_NULL succeeds with short unused inst")
+
+  expect_error(
+    prepare_model_context(
+      p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+      obs_daily = d$obs_daily, obs_inst = oi_short, forcing_raw = d$forcing_raw,
+      upflow = d$upflow, obj_fun = "lognse_kge", n_zones = d$n_zones,
+      cu_zones = d$cu_zones, obj_funs_env = env
+    ),
+    "post-warmup instantaneous"
+  )
+
+  # 3. Unpadded observations starting after day 365 are kept intact (filtered by .day_idx > 365)
+  od_late <- d$obs_daily[400:600, , drop = FALSE]
+  ctx_late <- prepare_model_context(
+    p_names = names(p_mid), dt_hours = 6L, default_pars = d$default_pars,
+    obs_daily = od_late, obs_inst = NULL, forcing_raw = d$forcing_raw,
+    upflow = d$upflow, obj_fun = "kge_NULL", n_zones = d$n_zones,
+    cu_zones = d$cu_zones, obj_funs_env = env
+  )
+  expect_identical(nrow(ctx_late$results_daily_template), nrow(od_late))
+  expect_identical(ctx_late$daily_sim_idx[1L], 400L)
+})
+
+test_that("Multi-CU model_wrapper() subtracts summed net diversions once (no double-counted qnat)", {
+  d <- load_basin_data("2zone", "SFLN2")
+  env <- load_obj_funs(R_DIR)
+  # Use 3-year slice (> 365-day warmup and consuse spin-up) for fast multi-CU verification
+  n_keep_inst <- 365L * 3L * 4L
+  f_base <- lapply(d$forcing_raw, function(df) df[seq_len(n_keep_inst), , drop = FALSE])
+  f_2cu <- list(
+    "SFLN2-1" = f_base[["SFLN2-1"]],
+    "SFLN2-2" = f_base[["SFLN2-2"]],
+    "SFLN2-CU1" = f_base[["SFLN2-CU"]],
+    "SFLN2-CU2" = f_base[["SFLN2-CU"]]
+  )
+
+  # Populate all calibrated -99 sentinel parameters with valid midpoints from pars_limits.csv
+  p_mid <- (d$lower + d$upper) / 2
+  base_valid <- update_params(p_mid, names(p_mid), d$default_pars)
+  base_valid <- update_cu_params(base_valid, "SFLN2-1", "SFLN2-CU")
+  base_valid$p_name <- NULL
+
+  # Split SFLN2-CU rows into two CU zones with half zone_area and half area_km2 each
+  cu_rows <- base_valid[base_valid$zone == "SFLN2-CU", , drop = FALSE]
+  cu1 <- cu_rows; cu1$zone <- "SFLN2-CU1"
+  cu2 <- cu_rows; cu2$zone <- "SFLN2-CU2"
+  for (nm in c("zone_area", "area_km2")) {
+    cu1$value[cu1$name == nm] <- cu1$value[cu1$name == nm] * 0.5
+    cu2$value[cu2$name == nm] <- cu2$value[cu2$name == nm] * 0.5
+  }
+  pars_2cu <- rbind(base_valid[base_valid$zone != "SFLN2-CU", , drop = FALSE], cu1, cu2)
+  pars_2cu <- pars_2cu[order(pars_2cu$zone, pars_2cu$name), , drop = FALSE]
+  rownames(pars_2cu) <- NULL
+
+  # Case A: zero crop ET coefficients in both CU zones => qdiv = qrfout = 0 => flow == qnat (not 2*qnat)
+  pars_zero <- pars_2cu
+  pars_zero$value[pars_zero$type == "consuse" & grepl("^peadj_cu_", pars_zero$name)] <- 0
+  p_empty <- numeric(0L)
+  names(p_empty) <- character(0L)
+
+  res_nocu <- model_wrapper(
+    p = p_empty, p_names = character(0L), dt_hours = 6L, default_pars = pars_zero,
+    obs_daily = d$obs_daily, obs_inst = d$obs_inst, forcing_raw = f_2cu,
+    upflow = NULL, obj_fun = "kge_NULL", n_zones = 4L, cu_zones = character(0L),
+    return_flow = TRUE, obj_funs_env = env
+  )
+  res_2cu_zero <- model_wrapper(
+    p = p_empty, p_names = character(0L), dt_hours = 6L, default_pars = pars_zero,
+    obs_daily = d$obs_daily, obs_inst = d$obs_inst, forcing_raw = f_2cu,
+    upflow = NULL, obj_fun = "kge_NULL", n_zones = 4L, cu_zones = c("SFLN2-CU1", "SFLN2-CU2"),
+    return_flow = TRUE, obj_funs_env = env
+  )
+  expect_equal(res_2cu_zero$sim_flow_cfs, res_nocu$sim_flow_cfs, tolerance = 1e-10,
+               info = "Two zero-diversion CU zones must equal qnat, not 2*qnat")
+
+  # Case B: active diversions in both CU zones => flow == qnat - sum(qdiv - qrfout)
+  res_2cu_act <- model_wrapper(
+    p = p_empty, p_names = character(0L), dt_hours = 6L, default_pars = pars_2cu,
+    obs_daily = d$obs_daily, obs_inst = d$obs_inst, forcing_raw = f_2cu,
+    upflow = NULL, obj_fun = "kge_NULL", n_zones = 4L, cu_zones = c("SFLN2-CU1", "SFLN2-CU2"),
+    return_flow = TRUE, obj_funs_env = env
+  )
+  # Directly verify against consuse() outputs on the same natural flow
+  pars_mirrored <- update_cu_params(pars_2cu, "SFLN2-1", c("SFLN2-CU1", "SFLN2-CU2"))
+  f_adj <- nwsrfsr::fa_nwrfc(6L, f_2cu, pars_mirrored)
+  sim_raw <- nwsrfsr::sac_snow_uh(6L, f_adj, pars_mirrored)
+  sim_ave <- inst_to_ave(f_adj, sim_raw)
+  pet_raw <- f_adj[[1L]]$pet_mm
+  sim_ave$pet <- fill_na_locf(c(pet_raw[-1L], NA_real_))
+  dk <- make_date_key(sim_ave, c("year", "month", "day"))
+  uk <- sort(unique(dk))
+  gid <- match(dk, uk)
+  first_d <- match(uk, dk)
+  cu_in <- data.frame(
+    year = sim_ave$year[first_d], month = sim_ave$month[first_d], day = sim_ave$day[first_d],
+    flow = as.numeric(rowsum(sim_ave$sim_flow_cfs, gid, reorder = TRUE)) / tabulate(gid),
+    pet = as.numeric(rowsum(sim_ave$pet, gid, reorder = TRUE)),
+    stringsAsFactors = FALSE
+  )
+  cu_raw <- nwsrfsr::consuse(cu_in, pars_mirrored)
+  expected_qadj <- cu_in$flow - ((cu_raw[["SFLN2-CU1"]]$qdiv - cu_raw[["SFLN2-CU1"]]$qrfout) +
+                                 (cu_raw[["SFLN2-CU2"]]$qdiv - cu_raw[["SFLN2-CU2"]]$qrfout))
+  expect_true(any(abs(cu_in$flow - expected_qadj) > 1e-3), "CU zones actually diverted flow")
+  expect_equal(res_2cu_act$sim_flow_cfs, expected_qadj[-seq_len(365L)], tolerance = 1e-10)
+})
