@@ -3,42 +3,51 @@
 # Written by Cameron Bracken and Geoffrey Walters (2025-2026)
 # Please see the LICENSE file for license information
 #
-# Dependencies: base R, data.table, nwsrfsr, and sibling modules in R/
+# Dependencies: base R, nwsrfsr, and sibling modules in R/
 # (cli.R, cluster.R, metrics.R, obj_fun.R).
 
 #' Update default parameter table with a vector of candidate parameter values.
 update_params <- function(p, p_names, default_pars) {
-  updated_pars <- data.table::copy(data.table::as.data.table(default_pars))
-  updated_pars[, p_name := paste0(name, "_", zone)]
+  updated_pars <- as.data.frame(default_pars, stringsAsFactors = FALSE)
+  updated_pars$p_name <- paste0(updated_pars$name, "_", updated_pars$zone)
   idx <- match(updated_pars$p_name, p_names)
   hit <- !is.na(idx)
   if (any(hit)) {
     updated_pars$value[hit] <- unname(p[idx[hit]])
   }
-  updated_pars[order(zone, name)]
+  updated_pars <- updated_pars[order(updated_pars$zone, updated_pars$name), , drop = FALSE]
+  rownames(updated_pars) <- NULL
+  updated_pars
 }
 
 #' Mirror Zone 1 parameters onto any consumptive-use (CU) zones, preserving
 #' each CU zone's own area, `peadj_*` parameters, and `type == "consuse"` rows.
 update_cu_params <- function(pars, zone1_name, cu_zones) {
-  pars <- data.table::copy(data.table::as.data.table(pars))
+  pars <- as.data.frame(pars, stringsAsFactors = FALSE)
   if (!"p_name" %in% names(pars)) {
-    pars[, p_name := paste0(name, "_", zone)]
+    pars$p_name <- paste0(pars$name, "_", pars$zone)
   }
-  zone1_pars <- pars[zone == zone1_name]
+  zone1_pars <- pars[pars$zone == zone1_name, , drop = FALSE]
 
   for (cu_zone_name in cu_zones) {
-    cu_zone_pars <- data.table::copy(zone1_pars[substr(name, 1L, 6L) != "peadj_"])
-    cu_zone_area <- pars[zone == cu_zone_name & name == "zone_area"]$value
-    cu_zone_peadj <- pars[substr(name, 1L, 6L) == "peadj_" & zone == cu_zone_name & type == "sac"]
+    cu_zone_pars <- zone1_pars[substr(zone1_pars$name, 1L, 6L) != "peadj_", , drop = FALSE]
+    cu_zone_area <- pars$value[pars$zone == cu_zone_name & pars$name == "zone_area"]
+    cu_zone_peadj <- pars[
+      substr(pars$name, 1L, 6L) == "peadj_" & pars$zone == cu_zone_name & pars$type == "sac",
+      ,
+      drop = FALSE
+    ]
 
-    cu_zone_pars[, zone := cu_zone_name]
-    cu_zone_pars[, p_name := paste0(name, "_", zone)]
+    cu_zone_pars$zone <- cu_zone_name
+    cu_zone_pars$p_name <- paste0(cu_zone_pars$name, "_", cu_zone_pars$zone)
 
-    pars <- rbind(pars[zone != cu_zone_name | type == "consuse"], cu_zone_pars, cu_zone_peadj)
-    pars[zone == cu_zone_name & name == "zone_area", value := cu_zone_area]
+    keep_other <- pars$zone != cu_zone_name | pars$type == "consuse"
+    pars <- rbind(pars[keep_other, , drop = FALSE], cu_zone_pars, cu_zone_peadj)
+    pars$value[pars$zone == cu_zone_name & pars$name == "zone_area"] <- cu_zone_area
   }
-  pars[order(zone, name)]
+  pars <- pars[order(pars$zone, pars$name), , drop = FALSE]
+  rownames(pars) <- NULL
+  pars
 }
 
 #' Convert 6-hour instantaneous flow to 6-hour period average (and optionally daily mean).
@@ -54,22 +63,33 @@ inst_to_ave <- function(forcing, sim_flow_cfs, agg_to_daily = FALSE) {
     if (!anyNA(sim_flow_cfs)) {
       ave[n] <- ave[n - 1L]
     } else {
-      ave <- data.table::nafill(ave, "locf")
+      ave <- fill_na_locf(ave)
     }
   }
 
-  sim <- data.table::data.table(
-    year = f1$year,
-    month = f1$month,
-    day = f1$day,
-    hour = f1$hour,
-    sim_flow_cfs = ave
-  )
-
   if (agg_to_daily) {
-    sim[, list(sim_flow_cfs = mean(sim_flow_cfs)), by = .(year, month, day)]
+    day_key <- make_date_key(f1, c("year", "month", "day"))
+    uniq_days <- unique(day_key)
+    day_id <- match(day_key, uniq_days)
+    first_of_day <- match(uniq_days, day_key)
+    day_means <- as.numeric(rowsum(ave, day_id, reorder = TRUE, na.rm = FALSE)) /
+      tabulate(day_id, nbins = length(uniq_days))
+    data.frame(
+      year = f1$year[first_of_day],
+      month = f1$month[first_of_day],
+      day = f1$day[first_of_day],
+      sim_flow_cfs = day_means,
+      stringsAsFactors = FALSE
+    )
   } else {
-    sim
+    data.frame(
+      year = f1$year,
+      month = f1$month,
+      day = f1$day,
+      hour = f1$hour,
+      sim_flow_cfs = ave,
+      stringsAsFactors = FALSE
+    )
   }
 }
 
@@ -82,21 +102,20 @@ inst_to_ave <- function(forcing, sim_flow_cfs, agg_to_daily = FALSE) {
 prepare_model_context <- function(p_names, dt_hours, default_pars, obs_daily, obs_inst,
                                   forcing_raw, upflow, obj_fun, n_zones, cu_zones,
                                   obj_funs_env = NULL) {
-  base_pars <- data.table::copy(data.table::as.data.table(default_pars))
-  base_pars[, p_name := paste0(name, "_", zone)]
-  base_pars <- base_pars[order(zone, name)]
+  base_pars <- as.data.frame(default_pars, stringsAsFactors = FALSE)
+  base_pars$p_name <- paste0(base_pars$name, "_", base_pars$zone)
+  base_pars <- base_pars[order(base_pars$zone, base_pars$name), , drop = FALSE]
+  rownames(base_pars) <- NULL
 
   has_cu <- length(cu_zones) > 0L
   zone1_name <- names(forcing_raw)[1L]
 
-  # Build the canonical post-CU parameter table layout once (plain data.frame
-  # so per-iteration updates only copy the numeric `value` vector).
+  # Build the canonical post-CU parameter table layout once so per-iteration
+  # updates only copy the numeric `value` vector.
   if (has_cu) {
-    pars_template <- as.data.frame(update_cu_params(base_pars, zone1_name, cu_zones),
-      stringsAsFactors = FALSE
-    )
+    pars_template <- update_cu_params(base_pars, zone1_name, cu_zones)
   } else {
-    pars_template <- as.data.frame(base_pars, stringsAsFactors = FALSE)
+    pars_template <- base_pars
   }
   base_values <- as.numeric(pars_template$value)
 
@@ -135,59 +154,49 @@ prepare_model_context <- function(p_names, dt_hours, default_pars, obs_daily, ob
   day_counts <- tabulate(day_id, nbins = n_days)
   first_of_day <- match(uniq_days, day_key)
 
-  sim_daily_dates <- data.table::data.table(
+  sim_daily_dates <- data.frame(
     year = f1$year[first_of_day],
     month = f1$month[first_of_day],
     day = f1$day[first_of_day],
-    .day_idx = seq_len(n_days)
+    .day_idx = seq_len(n_days),
+    stringsAsFactors = FALSE
   )
 
   # Align daily observations once and drop the 1-year (365-day) warmup period
-  obs_daily_dt <- data.table::as.data.table(obs_daily)
-  aligned_daily <- data.table::merge.data.table(
-    sim_daily_dates, obs_daily_dt,
-    by = c("year", "month", "day")
-  )
+  aligned_daily <- merge_by_date(sim_daily_dates, obs_daily, by = c("year", "month", "day"))
   warmup_daily <- 365L
   if (nrow(aligned_daily) > warmup_daily) {
-    aligned_daily <- aligned_daily[-seq_len(warmup_daily)]
+    aligned_daily <- aligned_daily[-seq_len(warmup_daily), , drop = FALSE]
   }
   daily_sim_idx <- aligned_daily$.day_idx
-  results_daily_template <- as.data.frame(
-    aligned_daily[, !".day_idx", with = FALSE],
-    stringsAsFactors = FALSE
-  )
+  results_daily_template <- aligned_daily[, setdiff(names(aligned_daily), ".day_idx"), drop = FALSE]
   # Match original column order: year, month, day, sim_flow_cfs, flow_cfs, ...
   other_cols <- setdiff(names(results_daily_template), c("year", "month", "day"))
   results_daily_template$sim_flow_cfs <- NA_real_
   results_daily_template <- results_daily_template[, c("year", "month", "day", "sim_flow_cfs", other_cols), drop = FALSE]
+  rownames(results_daily_template) <- NULL
 
   # Align instantaneous observations once and drop the 1-year (365 * 4 = 1460-step) warmup
   if (!is.null(obs_inst)) {
-    sim_inst_dates <- data.table::data.table(
+    sim_inst_dates <- data.frame(
       year = f1$year,
       month = f1$month,
       day = f1$day,
       hour = f1$hour,
-      .inst_idx = seq_len(n_inst)
-    )
-    obs_inst_dt <- data.table::as.data.table(obs_inst)
-    aligned_inst <- data.table::merge.data.table(
-      sim_inst_dates, obs_inst_dt,
-      by = c("year", "month", "day", "hour")
-    )
-    warmup_inst <- as.integer(365L * (24L / dt_hours))
-    if (nrow(aligned_inst) > warmup_inst) {
-      aligned_inst <- aligned_inst[-seq_len(warmup_inst)]
-    }
-    inst_sim_idx <- aligned_inst$.inst_idx
-    results_inst_template <- as.data.frame(
-      aligned_inst[, !".inst_idx", with = FALSE],
+      .inst_idx = seq_len(n_inst),
       stringsAsFactors = FALSE
     )
+    aligned_inst <- merge_by_date(sim_inst_dates, obs_inst, by = c("year", "month", "day", "hour"))
+    warmup_inst <- as.integer(365L * (24L / dt_hours))
+    if (nrow(aligned_inst) > warmup_inst) {
+      aligned_inst <- aligned_inst[-seq_len(warmup_inst), , drop = FALSE]
+    }
+    inst_sim_idx <- aligned_inst$.inst_idx
+    results_inst_template <- aligned_inst[, setdiff(names(aligned_inst), ".inst_idx"), drop = FALSE]
     other_inst <- setdiff(names(results_inst_template), c("year", "month", "day", "hour"))
     results_inst_template$sim_flow_cfs <- NA_real_
     results_inst_template <- results_inst_template[, c("year", "month", "day", "hour", "sim_flow_cfs", other_inst), drop = FALSE]
+    rownames(results_inst_template) <- NULL
   } else {
     inst_sim_idx <- NULL
     results_inst_template <- NULL
@@ -207,7 +216,7 @@ prepare_model_context <- function(p_names, dt_hours, default_pars, obs_daily, ob
     NULL
   }
 
-  # Store plain data.frames for forcing_raw / upflow so nwsrfsr avoids data.table overhead
+  # Plain data.frames for forcing_raw / upflow
   forcing_df <- lapply(forcing_raw, function(x) as.data.frame(x, stringsAsFactors = FALSE))
   upflow_df <- if (!is.null(upflow)) {
     lapply(upflow, function(x) as.data.frame(x, stringsAsFactors = FALSE))
@@ -339,16 +348,18 @@ model_wrapper <- function(p, p_names = NULL, dt_hours = 6, default_pars = NULL,
     cu_out <- nwsrfsr::consuse(cu_in, pars)
 
     if (ctx$n_cu_zones > 1L) {
-      # Fix: data.table::rbindlist uses idcol=, not .id=
-      cu_dt <- data.table::rbindlist(cu_out, idcol = "zone")
-      cu_agg <- cu_dt[, list(
-        qadj = sum(qadj),
-        qdiv = sum(qdiv),
-        qrfout = sum(qrfout)
-      ), by = .(year, month, day)]
-      data.table::setorder(cu_agg, year, month, day)
-      cu_qadj <- cu_agg$qadj
-      cu_qnetdiv <- cu_agg$qdiv - cu_agg$qrfout
+      cu_all <- rbind_dfs(cu_out)
+      cu_key <- make_date_key(cu_all, c("year", "month", "day"))
+      uniq_k <- sort(unique(cu_key))
+      gid <- match(cu_key, uniq_k)
+      cu_mat <- rowsum(
+        cbind(cu_all$qadj, cu_all$qdiv, cu_all$qrfout),
+        gid,
+        reorder = TRUE,
+        na.rm = FALSE
+      )
+      cu_qadj <- as.numeric(cu_mat[, 1L])
+      cu_qnetdiv <- as.numeric(cu_mat[, 2L] - cu_mat[, 3L])
     } else {
       cu_qadj <- cu_out$qadj
       cu_qnetdiv <- cu_out$qdiv - cu_out$qrfout
@@ -374,7 +385,7 @@ model_wrapper <- function(p, p_names = NULL, dt_hours = 6, default_pars = NULL,
   results_daily$sim_flow_cfs <- sim_daily_vec[ctx$daily_sim_idx]
 
   if (isTRUE(return_flow)) {
-    return(data.table::as.data.table(results_daily))
+    return(results_daily)
   }
 
   if (!is.null(ctx$results_inst_template)) {

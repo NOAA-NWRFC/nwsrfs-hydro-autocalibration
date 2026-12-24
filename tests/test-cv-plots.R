@@ -23,12 +23,13 @@ test_that("Centered sufficient-statistics bootstrap matches direct metric calcul
   gap_wy <- which(wy %in% c(1993L, 2002L))
   obs[gap_wy[10:24]] <- NA_real_
 
-  sim_daily <- data.table::data.table(
+  sim_daily <- data.frame(
     year = yr, month = mo, day = dy, wyear = wy,
-    flow_cfs = obs, sim_flow_cfs = sim, period = "calb"
+    flow_cfs = obs, sim_flow_cfs = sim, period = "calb",
+    stringsAsFactors = FALSE
   )
   th95 <- stats::quantile(obs, 0.95, na.rm = TRUE, names = FALSE)
-  sim_95 <- sim_daily[!is.na(flow_cfs) & flow_cfs >= th95]
+  sim_95 <- sim_daily[!is.na(sim_daily$flow_cfs) & sim_daily$flow_cfs >= th95, , drop = FALSE]
   wy_pool <- sort(unique(wy))
 
   # Draw 15 deterministic water-year samples of size 6
@@ -43,44 +44,39 @@ test_that("Centered sufficient-statistics bootstrap matches direct metric calcul
   ref_parts <- vector("list", n_draws)
   for (b in seq_len(n_draws)) {
     wys <- wy_pool[wy_draws[b, ]]
-    sub <- sim_daily[wyear %in% wys]
-    sub95 <- sim_95[wyear %in% wys]
+    sub <- sim_daily[sim_daily$wyear %in% wys, , drop = FALSE]
+    sub95 <- sim_95[sim_95$wyear %in% wys, , drop = FALSE]
 
     m_all <- cv_four_metrics(sub$sim_flow_cfs, sub$flow_cfs)
     m_mth <- rowMeans(vapply(1:12, function(m) {
-      sm <- sub[month == m]
+      sm <- sub[sub$month == m, , drop = FALSE]
       cv_four_metrics(sm$sim_flow_cfs, sm$flow_cfs)
     }, numeric(4L)))
 
-    apr <- sub[month %in% 4:9, list(
-      volume = sum(flow_cfs * 86400) * 2.29569e-5 / 1000,
-      sim_volume = sum(sim_flow_cfs * 86400) * 2.29569e-5 / 1000
-    ), by = year]
+    apr <- seasonal_volumes_by_year(sub, 4:9)
     m_apr <- cv_four_metrics(apr$sim_volume, apr$volume)
 
-    jan <- sub[month %in% 1:7, list(
-      volume = sum(flow_cfs * 86400) * 2.29569e-5 / 1000,
-      sim_volume = sum(sim_flow_cfs * 86400) * 2.29569e-5 / 1000
-    ), by = year]
+    jan <- seasonal_volumes_by_year(sub, 1:7)
     m_jan <- cv_four_metrics(jan$sim_volume, jan$volume)
 
     m_q95 <- cv_four_metrics(sub95$sim_flow_cfs, sub95$flow_cfs)
 
-    ref_parts[[b]] <- data.table::data.table(
+    ref_parts[[b]] <- data.frame(
       draw = b,
       temporal = rep(c("All Daily", "Monthly Binned", "Seasonal Volume\n Apr-Sep",
                        "Seasonal Volume\n Jan-Jul", "Q>.95 Highflows\n Daily"), each = 4L),
       metric = rep(c("nnse", "npbias", "nkge", "R2"), times = 5L),
-      ref_val = c(m_all, m_mth, m_apr, m_jan, m_q95)
+      ref_val = c(m_all, m_mth, m_apr, m_jan, m_q95),
+      stringsAsFactors = FALSE
     )
   }
-  ref_dt <- data.table::rbindlist(ref_parts)
+  ref_df <- rbind_dfs(ref_parts)
 
-  # Align fast_res (grouped by temporal then metric then draw) against ref_dt
-  for (tp in unique(ref_dt$temporal)) {
+  # Align fast_res (grouped by temporal then metric then draw) against ref_df
+  for (tp in unique(ref_df$temporal)) {
     for (mt in c("nnse", "npbias", "nkge", "R2")) {
-      v_fast <- fast_res[temporal == tp & metric == mt]$value
-      v_ref <- ref_dt[temporal == tp & metric == mt]$ref_val
+      v_fast <- fast_res$value[fast_res$temporal == tp & fast_res$metric == mt]
+      v_ref <- ref_df$ref_val[ref_df$temporal == tp & ref_df$metric == mt]
       expect_equal(v_fast, v_ref, tolerance = 1e-12, info = paste(tp, mt))
     }
   }

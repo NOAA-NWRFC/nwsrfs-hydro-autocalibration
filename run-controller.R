@@ -161,8 +161,9 @@ cat("Outputting results to:", output_path, "\n")
 #################### Input Setup
 #######################################################################
 
-default_pars <- data.table::fread(file.path(basin_dir, "pars_default.csv"))
-default_pars <- default_pars[order(zone, name)]
+default_pars <- read_csv_df(file.path(basin_dir, "pars_default.csv"))
+default_pars <- default_pars[order(default_pars$zone, default_pars$name), , drop = FALSE]
+rownames(default_pars) <- NULL
 zones <- sort(grep("-", as.character(unique(default_pars$zone)), fixed = TRUE, value = TRUE))
 n_zones <- length(zones)
 if (n_zones == 0L) zones <- paste0(basin, "-1")
@@ -171,32 +172,33 @@ cu_zones <- sort(grep("-CU", zones, fixed = TRUE, value = TRUE))
 n_cu_zones <- length(cu_zones)
 cu <- n_cu_zones > 0L
 
-limits <- data.table::fread(file.path(basin_dir, "pars_limits.csv"))
+limits <- read_csv_df(file.path(basin_dir, "pars_limits.csv"))
 lower <- stats::setNames(limits$lower, limits$name)
 upper <- stats::setNames(limits$upper, limits$name)
 
 forcing_raw <- lapply(zones, function(z) {
-  data.table::fread(file.path(basin_dir, paste0("forcing_por_", z, ".csv")))
+  read_csv_df(file.path(basin_dir, paste0("forcing_por_", z, ".csv")))
 })
 names(forcing_raw) <- zones
 
 # Canonical date grids from first forcing zone
-f1_dt <- data.table::as.data.table(forcing_raw[[1L]])
-inst_grid <- f1_dt[, .(year, month, day, hour)]
-daily_grid <- unique(f1_dt[, .(year, month, day)])
+f1_df <- forcing_raw[[1L]]
+inst_grid <- f1_df[, c("year", "month", "day", "hour"), drop = FALSE]
+f1_day_keys <- make_date_key(f1_df, c("year", "month", "day"))
+first_day_idx <- match(unique(f1_day_keys), f1_day_keys)
+daily_grid <- f1_df[first_day_idx, c("year", "month", "day"), drop = FALSE]
+rownames(daily_grid) <- NULL
 
 # Daily observed flow
-obs_daily <- data.table::fread(file.path(basin_dir, paste0("flow_daily_", basin, ".csv")))
-if ("Source" %in% names(obs_daily)) obs_daily[, Source := NULL]
-obs_daily <- data.table::merge.data.table(obs_daily, daily_grid, by = c("year", "month", "day"), all.y = TRUE)
-data.table::setorder(obs_daily, year, month, day)
+obs_daily <- read_csv_df(file.path(basin_dir, paste0("flow_daily_", basin, ".csv")))
+if ("Source" %in% names(obs_daily)) obs_daily$Source <- NULL
+obs_daily <- merge_by_date(obs_daily, daily_grid, by = c("year", "month", "day"), all.y = TRUE)
 
 # Instantaneous observed flow (if present)
 if (logic_inst) {
-  obs_inst <- data.table::fread(inst_flow_file)
-  if ("Source" %in% names(obs_inst)) obs_inst[, Source := NULL]
-  obs_inst <- data.table::merge.data.table(obs_inst, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
-  data.table::setorder(obs_inst, year, month, day, hour)
+  obs_inst <- read_csv_df(inst_flow_file)
+  if ("Source" %in% names(obs_inst)) obs_inst$Source <- NULL
+  obs_inst <- merge_by_date(obs_inst, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
 } else {
   obs_inst <- NULL
 }
@@ -210,36 +212,24 @@ if (n_upstream > 0L) {
   upflow <- vector("list", n_upstream)
   names(upflow) <- upstream_lids
   for (u in seq_len(n_upstream)) {
-    uf <- data.table::fread(upflow_files[u])
-    uf <- data.table::merge.data.table(uf, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
-    data.table::setorder(uf, year, month, day, hour)
-    uf[, flow_cfs := fill_na_locf(flow_cfs, max_fill = 4L)]
-    upflow[[upstream_lids[u]]] <- as.data.frame(uf, stringsAsFactors = FALSE)
+    uf <- read_csv_df(upflow_files[u])
+    uf <- merge_by_date(uf, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
+    uf$flow_cfs <- fill_na_locf(uf$flow_cfs, max_fill = 4L)
+    upflow[[upstream_lids[u]]] <- uf
   }
 }
 
 # For cross-validation, mask observations inside the validation fold to NA
 if (cv) {
-  fold_tsadj_inst <- data.table::fread(cv_forcing_file)[, .(year, month, day, hour, set_na = TRUE)]
-
+  fold_df <- read_csv_df(cv_forcing_file)
   if (!is.null(obs_inst)) {
-    obs_inst <- data.table::merge.data.table(
-      obs_inst, fold_tsadj_inst,
-      by = c("year", "month", "day", "hour"),
-      all = TRUE
-    )
-    obs_inst[set_na == TRUE, flow_cfs := NA_real_]
-    obs_inst[, set_na := NULL]
+    fold_inst_keys <- unique(make_date_key(fold_df, c("year", "month", "day", "hour")))
+    in_fold_inst <- make_date_key(obs_inst, c("year", "month", "day", "hour")) %in% fold_inst_keys
+    obs_inst$flow_cfs[in_fold_inst] <- NA_real_
   }
-
-  fold_tsadj_daily <- unique(fold_tsadj_inst[, .(year, month, day, set_na = TRUE)])
-  obs_daily <- data.table::merge.data.table(
-    obs_daily, fold_tsadj_daily,
-    by = c("year", "month", "day"),
-    all = TRUE
-  )
-  obs_daily[set_na == TRUE, flow_cfs := NA_real_]
-  obs_daily[, set_na := NULL]
+  fold_daily_keys <- unique(make_date_key(fold_df, c("year", "month", "day")))
+  in_fold_daily <- make_date_key(obs_daily, c("year", "month", "day")) %in% fold_daily_keys
+  obs_daily$flow_cfs[in_fold_daily] <- NA_real_
 }
 
 # If no zones, run is a routing reach only; revert dummy zone back to NULL
@@ -258,11 +248,11 @@ if (!grepl("_NULL$", obj_fun) && sum(!is.na(obs_inst$flow_cfs)) <= 1L) {
 tryCatch(
   {
     obj_fun_fn <- obj_funs[[paste0(obj_fun, "_obj")]]
-    test_daily <- data.table::copy(obs_daily)
-    test_daily[, sim_flow_cfs := flow_cfs + 1]
+    test_daily <- obs_daily
+    test_daily$sim_flow_cfs <- test_daily$flow_cfs + 1
     test_inst <- if (logic_inst) {
-      ti <- data.table::copy(obs_inst)
-      ti[, sim_flow_cfs := flow_cfs + 1]
+      ti <- obs_inst
+      ti$sim_flow_cfs <- ti$flow_cfs + 1
       ti
     } else {
       NULL
@@ -321,7 +311,8 @@ if (cu) {
   zone1_name <- names(forcing_raw)[1L]
   optimal_pars <- update_cu_params(optimal_pars, zone1_name, cu_zones)
 }
-optimal_pars <- optimal_pars[order(zone, name)]
+optimal_pars <- optimal_pars[order(optimal_pars$zone, optimal_pars$name), , drop = FALSE]
+rownames(optimal_pars) <- NULL
 
 optimal_sim_daily <- model_wrapper(
   p = p_optimal, p_names = names(lower), dt_hours = dt_hours,
@@ -366,7 +357,7 @@ local({
   sink(file.path(output_path, "run_settings.txt"), append = TRUE)
   on.exit(sink(), add = TRUE)
   cat("\n--PARAMETER LIMITS--\n")
-  print(as.matrix(limits[order(zone, name)]))
+  print(as.matrix(limits[order(limits$zone, limits$name), , drop = FALSE]))
 })
 
 ##############################################################################

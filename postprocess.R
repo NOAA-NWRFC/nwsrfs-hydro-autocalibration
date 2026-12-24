@@ -64,8 +64,8 @@ rename_indexed_cols <- function(nms, labels) {
 }
 
 # Helper for CSV writes matching standard NA and logical formatting
-write_table_csv <- function(dt, path) {
-  data.table::fwrite(dt, path, na = "NA", logical01 = FALSE)
+write_table_csv <- function(df, path) {
+  write_csv_df(df, path)
 }
 
 output_plots <- function(x, p_path) {
@@ -119,8 +119,9 @@ for (basin in basins) {
     # Configuration and autocalb output files
     #########################################
 
-    optimal_pars <- data.table::fread(file.path(output_path, "pars_optimal.csv"))
-    optimal_pars <- optimal_pars[order(zone, name)]
+    optimal_pars <- read_csv_df(file.path(output_path, "pars_optimal.csv"))
+    optimal_pars <- optimal_pars[order(optimal_pars$zone, optimal_pars$name), , drop = FALSE]
+    rownames(optimal_pars) <- NULL
 
     zones <- sort(grep("-", as.character(unique(optimal_pars$zone)), fixed = TRUE, value = TRUE))
     n_zones <- length(zones)
@@ -136,15 +137,15 @@ for (basin in basins) {
 
     # Forcing data
     forcing_raw <- lapply(zones, function(z) {
-      data.table::fread(file.path(basin_dir, paste0("forcing_por_", z, ".csv")))
+      read_csv_df(file.path(basin_dir, paste0("forcing_por_", z, ".csv")))
     })
     names(forcing_raw) <- zones
 
     if (full_sim_for_partial_calb && n_zones > 0L) {
       forcing_raw_subset <- lapply(zones, function(z) {
-        dt <- data.table::fread(file.path(basin_dir, paste0("forcing_por_", z, ".csv")))
-        wy <- ifelse(dt$month >= 10L, dt$year + 1L, dt$year)
-        dt[wy >= partial_calb_por[1L] & wy <= partial_calb_por[2L]]
+        df <- read_csv_df(file.path(basin_dir, paste0("forcing_por_", z, ".csv")))
+        wy <- ifelse(df$month >= 10L, df$year + 1L, df$year)
+        df[wy >= partial_calb_por[1L] & wy <= partial_calb_por[2L], , drop = FALSE]
       })
       names(forcing_raw_subset) <- zones
       forcing_subset_climo <- data.matrix(
@@ -164,25 +165,26 @@ for (basin in basins) {
       zones <- NULL
     }
 
-    f1_dt <- data.table::as.data.table(forcing_raw[[1L]])
-    inst_grid <- f1_dt[, .(year, month, day, hour)]
+    f1_df <- forcing_raw[[1L]]
+    inst_grid <- f1_df[, c("year", "month", "day", "hour"), drop = FALSE]
 
     # Daily streamflow observations
-    obs_daily <- data.table::fread(file.path(basin_dir, paste0("flow_daily_", basin, ".csv")))
+    obs_daily <- read_csv_df(file.path(basin_dir, paste0("flow_daily_", basin, ".csv")))
     if ("Source" %in% names(obs_daily)) {
-      obs_daily[, imputed := ifelse(is.na(Source), NA, grepl("Data_Ranger", Source, fixed = TRUE))]
-      obs_daily[, Source := NULL]
+      obs_daily$imputed <- ifelse(
+        is.na(obs_daily$Source), NA, grepl("Data_Ranger", obs_daily$Source, fixed = TRUE)
+      )
+      obs_daily$Source <- NULL
     } else {
-      obs_daily[, imputed := FALSE]
+      obs_daily$imputed <- FALSE
     }
 
     # Instantaneous streamflow observations (if present)
     inst_flow_file <- file.path(basin_dir, paste0("flow_instantaneous_", basin, ".csv"))
     if (file.exists(inst_flow_file)) {
-      obs_inst <- data.table::fread(inst_flow_file)
-      if ("Source" %in% names(obs_inst)) obs_inst[, Source := NULL]
-      obs_inst <- data.table::merge.data.table(obs_inst, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
-      data.table::setorder(obs_inst, year, month, day, hour)
+      obs_inst <- read_csv_df(inst_flow_file)
+      if ("Source" %in% names(obs_inst)) obs_inst$Source <- NULL
+      obs_inst <- merge_by_date(obs_inst, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
     } else {
       obs_inst <- NULL
     }
@@ -196,11 +198,10 @@ for (basin in basins) {
       upflow <- vector("list", n_upstream)
       names(upflow) <- upstream_lids
       for (u in seq_len(n_upstream)) {
-        uf <- data.table::fread(upflow_files[u])
-        uf <- data.table::merge.data.table(uf, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
-        data.table::setorder(uf, year, month, day, hour)
-        uf[, flow_cfs := fill_na_locf(flow_cfs, max_fill = 4L)]
-        upflow[[upstream_lids[u]]] <- as.data.frame(uf, stringsAsFactors = FALSE)
+        uf <- read_csv_df(upflow_files[u])
+        uf <- merge_by_date(uf, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
+        uf$flow_cfs <- fill_na_locf(uf$flow_cfs, max_fill = 4L)
+        upflow[[upstream_lids[u]]] <- uf
       }
     }
 
@@ -218,28 +219,35 @@ for (basin in basins) {
     }
 
     f1_adj <- forcing[[1L]]
-    optimal_sim_6hr_inst <- data.table::data.table(
+    optimal_sim_6hr_inst <- data.frame(
       year = f1_adj$year,
       month = f1_adj$month,
       day = f1_adj$day,
       hour = f1_adj$hour,
-      sim_flow_cfs = optimal_sim_raw
+      sim_flow_cfs = optimal_sim_raw,
+      stringsAsFactors = FALSE
     )
     optimal_sim_6hr_ave <- inst_to_ave(forcing, optimal_sim_raw)
     optimal_sim_daily <- inst_to_ave(forcing, optimal_sim_raw, agg_to_daily = TRUE)
 
     # SAC-SMA and SNOW-17 states
     if (n_zones > 0L) {
-      optimal_states_6hr <- data.table::as.data.table(nwsrfsr::sac_snow_states(dt_hours, forcing, optimal_pars))
-      data.table::setnames(optimal_states_6hr, rename_indexed_cols(names(optimal_states_6hr), zone_labels))
+      optimal_states_6hr <- as.data.frame(
+        nwsrfsr::sac_snow_states(dt_hours, forcing, optimal_pars),
+        stringsAsFactors = FALSE
+      )
+      names(optimal_states_6hr) <- rename_indexed_cols(names(optimal_states_6hr), zone_labels)
 
       tci <- nwsrfsr::sac_snow(dt_hours, forcing, optimal_pars)
       if (n_zones > 1L) {
-        zone_flow_cfs_raw <- nwsrfsr::uh(dt_hours, tci, optimal_pars, sum_zones = FALSE)
+        zone_flow_cfs_raw <- as.data.frame(
+          nwsrfsr::uh(dt_hours, tci, optimal_pars, sum_zones = FALSE),
+          stringsAsFactors = FALSE
+        )
       } else {
         zone_flow_cfs_raw <- data.frame(nwsrfsr::uh(dt_hours, tci, optimal_pars))
       }
-      colnames(zone_flow_cfs_raw) <- paste0("flow_", zones)
+      names(zone_flow_cfs_raw) <- paste0("flow_", zones)
       optimal_states_6hr <- cbind(optimal_states_6hr, zone_flow_cfs_raw)
     } else {
       optimal_states_6hr <- NULL
@@ -247,21 +255,26 @@ for (basin in basins) {
 
     # LAG-K routing states
     if (n_upstream > 0L) {
-      optimal_routed_raw <- cbind(nwsrfsr::lagk(dt_hours, upflow, optimal_pars, sum_routes = FALSE))
-      colnames(optimal_routed_raw) <- upstream_lids
+      optimal_routed_raw <- as.data.frame(
+        cbind(nwsrfsr::lagk(dt_hours, upflow, optimal_pars, sum_routes = FALSE)),
+        stringsAsFactors = FALSE
+      )
+      names(optimal_routed_raw) <- upstream_lids
       optimal_routed <- cbind(
-        data.table::data.table(
+        data.frame(
           year = upflow[[1L]]$year,
           month = upflow[[1L]]$month,
           day = upflow[[1L]]$day,
-          hour = upflow[[1L]]$hour
+          hour = upflow[[1L]]$hour,
+          stringsAsFactors = FALSE
         ),
-        data.table::as.data.table(optimal_routed_raw)
+        optimal_routed_raw
       )
-      optimal_routed_states <- data.table::as.data.table(
-        nwsrfsr::lagk(dt_hours, upflow, optimal_pars, return_states = TRUE)
+      optimal_routed_states <- as.data.frame(
+        nwsrfsr::lagk(dt_hours, upflow, optimal_pars, return_states = TRUE),
+        stringsAsFactors = FALSE
       )
-      data.table::setnames(optimal_routed_states, rename_indexed_cols(names(optimal_routed_states), upstream_lids))
+      names(optimal_routed_states) <- rename_indexed_cols(names(optimal_routed_states), upstream_lids)
     } else {
       optimal_routed <- optimal_routed_states <- NULL
     }
@@ -271,71 +284,111 @@ for (basin in basins) {
       pet_raw <- forcing[[1L]]$pet_mm
       n_steps <- length(pet_raw)
       pet_shifted <- if (n_steps >= 2L) fill_na_locf(c(pet_raw[-1L], NA_real_)) else pet_raw
-      optimal_sim_6hr_ave[, pet := pet_shifted]
+      optimal_sim_6hr_ave$pet <- pet_shifted
 
-      optimal_sim_daily <- optimal_sim_6hr_ave[, list(flow = mean(sim_flow_cfs), pet = sum(pet)),
-        by = .(year, month, day)
-      ]
-      optimal_cu_states <- nwsrfsr::consuse(optimal_sim_daily, optimal_pars)
+      ave_day_key <- make_date_key(optimal_sim_6hr_ave, c("year", "month", "day"))
+      ave_uniq_days <- unique(ave_day_key)
+      ave_day_id <- match(ave_day_key, ave_uniq_days)
+      ave_first <- match(ave_uniq_days, ave_day_key)
+      ave_counts <- tabulate(ave_day_id, nbins = length(ave_uniq_days))
+      ave_sums <- rowsum(
+        cbind(optimal_sim_6hr_ave$sim_flow_cfs, optimal_sim_6hr_ave$pet),
+        ave_day_id,
+        reorder = TRUE,
+        na.rm = FALSE
+      )
+      cu_daily_in <- data.frame(
+        year = optimal_sim_6hr_ave$year[ave_first],
+        month = optimal_sim_6hr_ave$month[ave_first],
+        day = optimal_sim_6hr_ave$day[ave_first],
+        flow = as.numeric(ave_sums[, 1L]) / ave_counts,
+        pet = as.numeric(ave_sums[, 2L]),
+        stringsAsFactors = FALSE
+      )
+      optimal_cu_states <- nwsrfsr::consuse(cu_daily_in, optimal_pars)
 
       if (length(cu_zones) > 1L) {
-        optimal_cu_daily <- data.table::rbindlist(optimal_cu_states, idcol = "zone")[, list(
-          qadj = sum(qadj),
-          qdiv = sum(qdiv),
-          qrfout = sum(qrfout)
-        ), by = .(year, month, day)]
-        data.table::setorder(optimal_cu_daily, year, month, day)
+        cu_all <- rbind_dfs(optimal_cu_states)
+        cu_key <- make_date_key(cu_all, c("year", "month", "day"))
+        cu_uniq_k <- sort(unique(cu_key))
+        cu_gid <- match(cu_key, cu_uniq_k)
+        cu_first <- match(cu_uniq_k, cu_key)
+        cu_mat <- rowsum(
+          cbind(cu_all$qadj, cu_all$qdiv, cu_all$qrfout),
+          cu_gid,
+          reorder = TRUE,
+          na.rm = FALSE
+        )
+        optimal_cu_daily <- data.frame(
+          year = cu_all$year[cu_first],
+          month = cu_all$month[cu_first],
+          day = cu_all$day[cu_first],
+          qadj = as.numeric(cu_mat[, 1L]),
+          qdiv = as.numeric(cu_mat[, 2L]),
+          qrfout = as.numeric(cu_mat[, 3L]),
+          stringsAsFactors = FALSE
+        )
       } else {
-        optimal_cu_daily <- data.table::as.data.table(optimal_cu_states)
+        optimal_cu_daily <- as.data.frame(optimal_cu_states, stringsAsFactors = FALSE)
       }
 
-      optimal_sim_daily[, sim_flow_cfs := optimal_cu_daily$qadj]
-      optimal_sim_daily[, c("flow", "pet") := NULL]
+      optimal_sim_daily <- data.frame(
+        year = optimal_cu_daily$year,
+        month = optimal_cu_daily$month,
+        day = optimal_cu_daily$day,
+        sim_flow_cfs = optimal_cu_daily$qadj,
+        stringsAsFactors = FALSE
+      )
 
       # Apply daily net diversion to 6-hour instantaneous flows (00:00 from previous day)
-      cu_div_dt <- optimal_cu_daily[, .(year, month, day, qnetdiv = qdiv - qrfout)]
-      # Preserve chronological order of optimal_sim_6hr_inst
-      optimal_sim_6hr_inst[, .row_ord := seq_len(.N)]
-      optimal_sim_6hr_inst <- data.table::merge.data.table(
-        optimal_sim_6hr_inst, cu_div_dt,
-        by = c("year", "month", "day"),
-        all.x = TRUE
+      idx_day <- match(
+        make_date_key(optimal_sim_6hr_inst, c("year", "month", "day")),
+        make_date_key(optimal_cu_daily, c("year", "month", "day"))
       )
-      data.table::setorder(optimal_sim_6hr_inst, .row_ord)
-      qnd <- optimal_sim_6hr_inst$qnetdiv
+      qnd <- (optimal_cu_daily$qdiv - optimal_cu_daily$qrfout)[idx_day]
       qnd_lag <- if (length(qnd) >= 2L) fill_na_nocb(c(NA_real_, qnd[-length(qnd)])) else qnd
-      optimal_sim_6hr_inst[, sim_flow_cfs := sim_flow_cfs - qnd_lag]
-      optimal_sim_6hr_inst[, c("qnetdiv", ".row_ord") := NULL]
+      optimal_sim_6hr_inst$sim_flow_cfs <- optimal_sim_6hr_inst$sim_flow_cfs - qnd_lag
 
       optimal_sim_6hr_ave <- inst_to_ave(forcing, optimal_sim_6hr_inst$sim_flow_cfs)
 
       if (length(cu_zones) == 1L) {
-        optimal_cu_states <- data.table::as.data.table(optimal_cu_states)
+        optimal_cu_states <- as.data.frame(optimal_cu_states, stringsAsFactors = FALSE)
         old_cols <- names(optimal_cu_states)[-(1:3)]
-        data.table::setnames(optimal_cu_states, old = old_cols, new = paste0(old_cols, "_", cu_zones))
+        names(optimal_cu_states)[-(1:3)] <- paste0(old_cols, "_", cu_zones)
       } else {
-        optimal_cu_states <- data.table::dcast.data.table(
-          data.table::rbindlist(optimal_cu_states, idcol = "zone"),
-          year + month + day ~ zone,
-          value.var = c("qnat", "qadj", "qdiv", "qrfin", "qrfout", "qol", "qcd", "ce", "rfstor")
-        )
+        cu_vars <- c("qnat", "qadj", "qdiv", "qrfin", "qrfout", "qol", "qcd", "ce", "rfstor")
+        z_names <- sort(names(optimal_cu_states))
+        wide_df <- optimal_cu_states[[z_names[1L]]][, c("year", "month", "day"), drop = FALSE]
+        wide_key <- make_date_key(wide_df, c("year", "month", "day"))
+        wide_ord <- order(wide_key)
+        wide_df <- wide_df[wide_ord, , drop = FALSE]
+        wide_key <- wide_key[wide_ord]
+        for (v in cu_vars) {
+          for (zn in z_names) {
+            z_df <- optimal_cu_states[[zn]]
+            idx <- match(wide_key, make_date_key(z_df, c("year", "month", "day")))
+            wide_df[[paste0(v, "_", zn)]] <- z_df[[v]][idx]
+          }
+        }
+        rownames(wide_df) <- NULL
+        optimal_cu_states <- wide_df
       }
     } else {
       optimal_cu_daily <- optimal_cu_states <- NULL
     }
 
     # Merge observed flows
-    optimal_sim_daily <- data.table::merge.data.table(
+    optimal_sim_daily <- merge_by_date(
       optimal_sim_daily, obs_daily,
       by = c("year", "month", "day"), all = TRUE
     )
     if (!is.null(obs_inst)) {
-      optimal_sim_6hr_inst <- data.table::merge.data.table(
+      optimal_sim_6hr_inst <- merge_by_date(
         optimal_sim_6hr_inst, obs_inst,
         by = c("year", "month", "day", "hour"), all = TRUE
       )
     } else {
-      optimal_sim_6hr_inst[, flow_cfs := NA_real_]
+      optimal_sim_6hr_inst$flow_cfs <- NA_real_
     }
 
     # Split calibration and validation periods for CV runs
@@ -348,19 +401,17 @@ for (basin in basins) {
       if (length(cv_candidates) == 0L) {
         stop("CV validation forcing file missing for fold ", cvfold, " in ", basin_dir, call. = FALSE)
       }
-      forcing_valid_fold <- data.table::fread(cv_candidates[1L])
-      valid_inst_keys <- forcing_valid_fold[, paste(year, month, day, hour, sep = "-")]
-      valid_day_keys <- unique(forcing_valid_fold[, paste(year, month, day, sep = "-")])
+      forcing_valid_fold <- read_csv_df(cv_candidates[1L])
+      valid_inst_keys <- make_date_key(forcing_valid_fold, c("year", "month", "day", "hour"))
+      valid_day_keys <- unique(make_date_key(forcing_valid_fold, c("year", "month", "day")))
 
-      split_by_day <- function(dt) {
-        k <- dt[, paste(year, month, day, sep = "-")]
-        in_val <- k %in% valid_day_keys
-        list(valid = dt[in_val], calb = dt[!in_val])
+      split_by_day <- function(df) {
+        in_val <- make_date_key(df, c("year", "month", "day")) %in% valid_day_keys
+        list(valid = df[in_val, , drop = FALSE], calb = df[!in_val, , drop = FALSE])
       }
-      split_by_inst <- function(dt) {
-        k <- dt[, paste(year, month, day, hour, sep = "-")]
-        in_val <- k %in% valid_inst_keys
-        list(valid = dt[in_val], calb = dt[!in_val])
+      split_by_inst <- function(df) {
+        in_val <- make_date_key(df, c("year", "month", "day", "hour")) %in% valid_inst_keys
+        list(valid = df[in_val, , drop = FALSE], calb = df[!in_val, , drop = FALSE])
       }
 
       sp_daily <- split_by_day(optimal_sim_daily)
@@ -418,7 +469,7 @@ for (basin in basins) {
 
     for (z in zones) {
       adc_x <- numeric(11L)
-      adc_pars <- optimal_pars[name %in% paste0("adc_", letters[1:3]) & zone == z]$value
+      adc_pars <- optimal_pars$value[optimal_pars$name %in% paste0("adc_", letters[1:3]) & optimal_pars$zone == z]
       adc_x_crawl <- 1 + adc_step_crawl
       adc_y_crawl <- 1 + adc_step_crawl
       for (j in length(adc_y):1L) {
@@ -431,40 +482,40 @@ for (basin in basins) {
         adc_x[j] <- adc_x_crawl
       }
       adc <- data.frame(We_Ai = adc_y, As = adc_x)
-      data.table::fwrite(adc, file.path(output_path, sprintf("adc_%s.csv", z)))
+      write_table_csv(adc, file.path(output_path, sprintf("adc_%s.csv", z)))
     }
 
     ################
     # UH table csv
     ################
     for (z in zones) {
-      area_sqmi <- optimal_pars[zone == z & name == "zone_area"]$value * 0.386102
-      shape <- optimal_pars[zone == z & name == "unit_shape"]$value
-      toc_gis <- optimal_pars[zone == z & name == "unit_toc"]$value
-      toc_adj <- optimal_pars[zone == z & name == "unit_toc_adj"]$value
+      area_sqmi <- optimal_pars$value[optimal_pars$zone == z & optimal_pars$name == "zone_area"] * 0.386102
+      shape <- optimal_pars$value[optimal_pars$zone == z & optimal_pars$name == "unit_shape"]
+      toc_gis <- optimal_pars$value[optimal_pars$zone == z & optimal_pars$name == "unit_toc"]
+      toc_adj <- optimal_pars$value[optimal_pars$zone == z & optimal_pars$name == "unit_toc_adj"]
 
       toc <- toc_gis * toc_adj
       scale <- nwsrfsr::uh2p_get_scale(shape, toc, 1)
 
       uh1hr <- nwsrfsr::uh2p_cfs_in(shape, scale, 1, area_sqmi)
       uh6hr <- nwsrfsr::uh2p_cfs_in(shape, scale, 6, area_sqmi)
-      data.table::fwrite(data.frame(y = uh1hr), file.path(output_path, sprintf("uh_1hr_%s.csv", z)))
-      data.table::fwrite(data.frame(y = uh6hr), file.path(output_path, sprintf("uh_6hr_%s.csv", z)))
+      write_table_csv(data.frame(y = uh1hr), file.path(output_path, sprintf("uh_1hr_%s.csv", z)))
+      write_table_csv(data.frame(y = uh6hr), file.path(output_path, sprintf("uh_6hr_%s.csv", z)))
     }
 
     ####################
     # Cold states csv
     ####################
     cold_state_vars <- c("swe", "uztwc", "uzfwc", "lztwc", "lzfsc", "lzfpc", "adimc")
+    row_cold <- 365L * 4L + 1L
     for (z in zones) {
-      zone_suffix <- paste0("_", z)
-      cold_states_zonei <- paste0(cold_state_vars, zone_suffix)
-      cold_states <- data.table::melt.data.table(
-        optimal_states_6hr[365L * 4L + 1L, cold_states_zonei, with = FALSE],
-        measure.vars = cold_states_zonei
+      cold_states_zonei <- paste0(cold_state_vars, "_", z)
+      cold_states <- data.frame(
+        variable = cold_state_vars,
+        value = as.numeric(optimal_states_6hr[row_cold, cold_states_zonei, drop = TRUE]),
+        stringsAsFactors = FALSE
       )
-      cold_states[, variable := gsub(zone_suffix, "", variable, fixed = TRUE)]
-      data.table::fwrite(cold_states, file.path(output_path, sprintf("cold_states_%s.csv", z)))
+      write_table_csv(cold_states, file.path(output_path, sprintf("cold_states_%s.csv", z)))
     }
 
     ##########################
@@ -495,7 +546,7 @@ for (basin in basins) {
       lagktbl <- vector("list", n_upstream)
       for (u in seq_len(n_upstream)) {
         lid <- upstream_lids[u]
-        get_p <- function(nm) optimal_pars[zone == lid & name == nm]$value
+        get_p <- function(nm) optimal_pars$value[optimal_pars$zone == lid & optimal_pars$name == nm]
 
         lagtbl_a <- get_p("lagtbl_a")
         lagtbl_b <- get_p("lagtbl_b")
@@ -528,8 +579,8 @@ for (basin in basins) {
           ifelse(k_entry >= 1, lagk_kmax, lagk_kmin)
         )
 
-        tbl_u <- data.table::data.table(qvec, lagvec, kvec)
-        data.table::setnames(tbl_u, paste0(lid, "_", c("Q", "lag", "k")))
+        tbl_u <- data.frame(qvec, lagvec, kvec, stringsAsFactors = FALSE)
+        names(tbl_u) <- paste0(lid, "_", c("Q", "lag", "k"))
         lagktbl[[u]] <- tbl_u
       }
       write_table_csv(do.call(cbind, lagktbl), file.path(output_path, "lagk_tables.csv"))

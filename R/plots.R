@@ -4,7 +4,7 @@
 # Please see the LICENSE file for license information
 #
 # Uses zero external plotting dependencies so the repository depends only on
-# `nwsrfsr` and `data.table`.
+# base R and `nwsrfsr`.
 
 #' Generate `n` distinct colorblind-safe colors using base R's Okabe-Ito palette.
 okabe_ito_ramp <- function(n, drop_black = FALSE) {
@@ -178,11 +178,12 @@ plot_annual_hydrographs <- function(x, filepath) {
 # ---------------------------------------------------------------------------- #
 
 plot_daily_cyclical <- function(x, filepath) {
-  dt <- data.table::as.data.table(x)
-  cyc <- as.data.frame(dt[, list(
-    sim_flow_cfs = mean(sim_flow_cfs),
-    flow_cfs = mean(flow_cfs)
-  ), by = .(month, day)])
+  df <- as.data.frame(x, stringsAsFactors = FALSE)
+  cyc <- stats::aggregate(
+    cbind(sim_flow_cfs, flow_cfs) ~ month + day,
+    data = df,
+    FUN = mean
+  )
   cyc$wyear <- ifelse(cyc$month >= 10L, 1999L, 2000L)
   cyc$plot_date <- ISOdatetime(cyc$wyear, cyc$month, cyc$day, 0, 0, 0, tz = "UTC")
   cyc <- cyc[order(cyc$plot_date), , drop = FALSE]
@@ -232,13 +233,22 @@ plot_daily_cyclical <- function(x, filepath) {
 # ---------------------------------------------------------------------------- #
 
 plot_monthly <- function(x, filepath) {
-  dt <- data.table::as.data.table(x)
-  mthly <- as.data.frame(dt[, list(
-    nse = NSE(sim_flow_cfs, flow_cfs),
-    pbias = pbias(sim_flow_cfs, flow_cfs),
-    flow_cfs = mean(flow_cfs),
-    sim_flow_cfs = mean(sim_flow_cfs)
-  ), by = month])
+  df <- as.data.frame(x, stringsAsFactors = FALSE)
+  months_u <- sort(unique(df$month))
+  mthly <- data.frame(
+    month = months_u,
+    nse = vapply(months_u, function(m) {
+      sub <- df[df$month == m, , drop = FALSE]
+      NSE(sub$sim_flow_cfs, sub$flow_cfs)
+    }, numeric(1L)),
+    pbias = vapply(months_u, function(m) {
+      sub <- df[df$month == m, , drop = FALSE]
+      pbias(sub$sim_flow_cfs, sub$flow_cfs)
+    }, numeric(1L)),
+    flow_cfs = vapply(months_u, function(m) mean(df$flow_cfs[df$month == m]), numeric(1L)),
+    sim_flow_cfs = vapply(months_u, function(m) mean(df$sim_flow_cfs[df$month == m]), numeric(1L)),
+    stringsAsFactors = FALSE
+  )
   mthly$wyear <- ifelse(mthly$month >= 10L, 1999L, 2000L)
   mthly$plot_date <- ISOdatetime(mthly$wyear, mthly$month, 15L, 0, 0, 0, tz = "UTC")
   mthly <- mthly[order(mthly$plot_date), , drop = FALSE]

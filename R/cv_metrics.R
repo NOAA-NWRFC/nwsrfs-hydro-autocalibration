@@ -3,7 +3,7 @@
 # Written by Cameron Bracken and Geoffrey Walters (2025-2026)
 # Please see the LICENSE file for license information
 #
-# Dependencies: base R, data.table, and R/metrics.R.
+# Dependencies: base R, R/cli.R, and R/metrics.R.
 #
 # Every bootstrap metric (NNSE, NPBIAS, NKGE using KGE 2009, and R2 = rPearson^2)
 # is an exact function of six additive sums over paired non-NA (sim, obs) rows.
@@ -105,33 +105,49 @@ metrics_from_suffstats <- function(sums, c_s, c_o) {
   )
 }
 
+#' Aggregate daily flow_cfs and sim_flow_cfs to seasonal volumes (kAF) by year.
+seasonal_volumes_by_year <- function(df, months) {
+  sub <- df[df$month %in% months, , drop = FALSE]
+  if (nrow(sub) == 0L) {
+    return(data.frame(year = integer(0L), volume = numeric(0L), sim_volume = numeric(0L)))
+  }
+  yrs <- sort(unique(sub$year))
+  yid <- match(sub$year, yrs)
+  sums <- rowsum(
+    cbind(sub$flow_cfs * 86400, sub$sim_flow_cfs * 86400),
+    yid,
+    reorder = TRUE,
+    na.rm = FALSE
+  ) * 2.29569e-5 / 1000
+  data.frame(
+    year = yrs,
+    volume = as.numeric(sums[, 1L]),
+    sim_volume = as.numeric(sums[, 2L]),
+    stringsAsFactors = FALSE
+  )
+}
+
 #' Precompute all water-year sufficient-statistic tables for stationary bootstrapping.
 prepare_bootstrap_stats <- function(sim_daily, sim_95th, wy_pool, inst_logic) {
-  sd_dt <- data.table::as.data.table(sim_daily)
-  s95_dt <- data.table::as.data.table(sim_95th)
+  sd_df <- as.data.frame(sim_daily, stringsAsFactors = FALSE)
+  s95_df <- as.data.frame(sim_95th, stringsAsFactors = FALSE)
 
-  all_daily <- precompute_wy_suffstats(sd_dt$sim_flow_cfs, sd_dt$flow_cfs, sd_dt$wyear, wy_pool)
+  all_daily <- precompute_wy_suffstats(sd_df$sim_flow_cfs, sd_df$flow_cfs, sd_df$wyear, wy_pool)
 
   monthly <- vector("list", 12L)
   for (m in seq_len(12L)) {
-    sub_m <- sd_dt[month == m]
+    sub_m <- sd_df[sd_df$month == m, , drop = FALSE]
     monthly[[m]] <- precompute_wy_suffstats(sub_m$sim_flow_cfs, sub_m$flow_cfs, sub_m$wyear, wy_pool)
   }
 
   # Seasonal volumes: months 4:9 and 1:7 always lie inside calendar year == wyear
-  apr_sep_dt <- sd_dt[month %in% 4:9, list(
-    volume = sum(flow_cfs * 86400) * 2.29569e-5 / 1000,
-    sim_volume = sum(sim_flow_cfs * 86400) * 2.29569e-5 / 1000
-  ), by = .(year)]
-  apr_sep <- precompute_wy_suffstats(apr_sep_dt$sim_volume, apr_sep_dt$volume, apr_sep_dt$year, wy_pool)
+  apr_sep_df <- seasonal_volumes_by_year(sd_df, 4:9)
+  apr_sep <- precompute_wy_suffstats(apr_sep_df$sim_volume, apr_sep_df$volume, apr_sep_df$year, wy_pool)
 
-  jan_jul_dt <- sd_dt[month %in% 1:7, list(
-    volume = sum(flow_cfs * 86400) * 2.29569e-5 / 1000,
-    sim_volume = sum(sim_flow_cfs * 86400) * 2.29569e-5 / 1000
-  ), by = .(year)]
-  jan_jul <- precompute_wy_suffstats(jan_jul_dt$sim_volume, jan_jul_dt$volume, jan_jul_dt$year, wy_pool)
+  jan_jul_df <- seasonal_volumes_by_year(sd_df, 1:7)
+  jan_jul <- precompute_wy_suffstats(jan_jul_df$sim_volume, jan_jul_df$volume, jan_jul_df$year, wy_pool)
 
-  q95 <- precompute_wy_suffstats(s95_dt$sim_flow_cfs, s95_dt$flow_cfs, s95_dt$wyear, wy_pool)
+  q95 <- precompute_wy_suffstats(s95_df$sim_flow_cfs, s95_df$flow_cfs, s95_df$wyear, wy_pool)
 
   list(
     n_wy = length(wy_pool),
@@ -222,12 +238,13 @@ run_bootstrap_chunk <- function(bs_stats, sample_size, bs_iter = 1000L, wy_draws
     pack_mat(res_q95, bs_stats$q95_label, keep_rows = has_q95)
   )
   parts <- Filter(Negate(is.null), parts)
-  data.table::rbindlist(parts)
+  rbind_dfs(parts)
 }
 
 #' Compute cross-validation validation-period metrics across all 5 temporal groupings.
 compute_cv_performance <- function(cv_daily_best, cv_95th_best, logic_inst) {
-  cv_val <- data.table::as.data.table(cv_daily_best)[period == "valid"]
+  cv_df <- as.data.frame(cv_daily_best, stringsAsFactors = FALSE)
+  cv_val <- cv_df[cv_df$period == "valid", , drop = FALSE]
   folds <- sort(unique(cv_val$fold))
   metric_names <- c("nnse", "npbias", "nkge", "R2")
 
@@ -246,17 +263,17 @@ compute_cv_performance <- function(cv_daily_best, cv_95th_best, logic_inst) {
 
   # 1. All Daily
   m_all <- t(vapply(folds, function(f) {
-    sub <- cv_val[fold == f]
+    sub <- cv_val[cv_val$fold == f, , drop = FALSE]
     cv_four_metrics(sub$sim_flow_cfs, sub$flow_cfs)
   }, numeric(4L)))
   cv_all <- make_rows(folds, m_all, "All Daily")
 
   # 2. Monthly Binned
   m_mth <- t(vapply(folds, function(f) {
-    sub <- cv_val[fold == f]
+    sub <- cv_val[cv_val$fold == f, , drop = FALSE]
     acc <- numeric(4L)
     for (m in seq_len(12L)) {
-      sm <- sub[month == m]
+      sm <- sub[sub$month == m, , drop = FALSE]
       acc <- acc + cv_four_metrics(sm$sim_flow_cfs, sm$flow_cfs)
     }
     acc / 12
@@ -264,23 +281,15 @@ compute_cv_performance <- function(cv_daily_best, cv_95th_best, logic_inst) {
   cv_mth <- make_rows(folds, m_mth, "Monthly Binned")
 
   # 3. Seasonal Volume Apr-Sep
-  apr_vol <- cv_val[month %in% 4:9, list(
-    volume = sum(flow_cfs * 86400) * 2.29569e-5 / 1000,
-    sim_volume = sum(sim_flow_cfs * 86400) * 2.29569e-5 / 1000
-  ), by = .(fold, year)]
   m_apr <- t(vapply(folds, function(f) {
-    sub <- apr_vol[fold == f]
+    sub <- seasonal_volumes_by_year(cv_val[cv_val$fold == f, , drop = FALSE], 4:9)
     cv_four_metrics(sub$sim_volume, sub$volume)
   }, numeric(4L)))
   cv_apr <- make_rows(folds, m_apr, "Seasonal Volume\n Apr-Sep")
 
   # 4. Seasonal Volume Jan-Jul
-  jan_vol <- cv_val[month %in% 1:7, list(
-    volume = sum(flow_cfs * 86400) * 2.29569e-5 / 1000,
-    sim_volume = sum(sim_flow_cfs * 86400) * 2.29569e-5 / 1000
-  ), by = .(fold, year)]
   m_jan <- t(vapply(folds, function(f) {
-    sub <- jan_vol[fold == f]
+    sub <- seasonal_volumes_by_year(cv_val[cv_val$fold == f, , drop = FALSE], 1:7)
     cv_four_metrics(sub$sim_volume, sub$volume)
   }, numeric(4L)))
   cv_jan <- make_rows(folds, m_jan, "Seasonal Volume\n Jan-Jul")
@@ -288,13 +297,14 @@ compute_cv_performance <- function(cv_daily_best, cv_95th_best, logic_inst) {
   # 5. Q > 95th percentile high flows
   cv_q95 <- tryCatch(
     {
-      q95_val <- data.table::as.data.table(cv_95th_best)[period == "valid"]
+      q95_df <- as.data.frame(cv_95th_best, stringsAsFactors = FALSE)
+      q95_val <- q95_df[q95_df$period == "valid", , drop = FALSE]
       q_folds <- sort(unique(q95_val$fold))
       if (length(q_folds) == 0L) {
         NULL
       } else {
         m_q95 <- t(vapply(q_folds, function(f) {
-          sub <- q95_val[fold == f]
+          sub <- q95_val[q95_val$fold == f, , drop = FALSE]
           cv_four_metrics(sub$sim_flow_cfs, sub$flow_cfs)
         }, numeric(4L)))
         make_rows(
@@ -306,6 +316,5 @@ compute_cv_performance <- function(cv_daily_best, cv_95th_best, logic_inst) {
     error = function(e) NULL
   )
 
-  parts <- Filter(Negate(is.null), list(cv_all, cv_mth, cv_apr, cv_jan, cv_q95))
-  as.data.frame(data.table::rbindlist(parts), stringsAsFactors = FALSE)
+  rbind_dfs(list(cv_all, cv_mth, cv_apr, cv_jan, cv_q95))
 }

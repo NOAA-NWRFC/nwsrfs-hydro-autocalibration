@@ -148,30 +148,45 @@ process_basin_cv <- function(basin, basin_seed) {
   for (fold in unique_cv) {
     fold_results_dir <- grep(paste0("_cv_", fold, "_"), cv_results_dir, fixed = TRUE, value = TRUE)
     for (fold_run in fold_results_dir) {
-      calib <- data.table::fread(file.path(basin_dir, fold_run, "optimal_daily.csv"))[-(1:366)]
-      if ("imputed" %in% names(calib)) calib[, imputed := NULL]
-      calib[, `:=`(period = "calb", run = fold_run, fold = fold)]
+      calib <- read_csv_df(file.path(basin_dir, fold_run, "optimal_daily.csv"))
+      calib <- calib[-seq_len(366L), , drop = FALSE]
+      if ("imputed" %in% names(calib)) calib$imputed <- NULL
+      calib$period <- "calb"
+      calib$run <- fold_run
+      calib$fold <- fold
 
-      valid <- data.table::fread(file.path(basin_dir, fold_run, "validation_daily.csv"))
-      if ("imputed" %in% names(valid)) valid[, imputed := NULL]
-      valid[, `:=`(period = "valid", run = fold_run, fold = fold)]
+      valid <- read_csv_df(file.path(basin_dir, fold_run, "validation_daily.csv"))
+      if ("imputed" %in% names(valid)) valid$imputed <- NULL
+      valid$period <- "valid"
+      valid$run <- fold_run
+      valid$fold <- fold
       if (identical(fold, "1")) {
-        valid <- valid[-(1:366)]
+        valid <- valid[-seq_len(366L), , drop = FALSE]
       }
       cv_results_runs_list[[fold_run]] <- rbind(calib, valid)
     }
   }
-  cv_results_runs <- data.table::rbindlist(cv_results_runs_list)
+  cv_results_runs <- rbind_dfs(cv_results_runs_list)
 
-  cv_scores <- cv_results_runs[, list(
-    nkge = 1 / (2 - KGE(sim_flow_cfs, flow_cfs))
-  ), by = .(month, run, fold, period)][, list(
-    nkge_sum = sum(nkge)
-  ), by = .(run, fold)]
-  cv_best_dt <- cv_scores[, .SD[which.max(nkge_sum)], by = fold]
-  # Order best runs aligned with unique_cv
-  cv_results_best <- cv_best_dt$run[match(unique_cv, cv_best_dt$fold)]
-  cv_results_runs_best <- cv_results_runs[run %in% cv_results_best]
+  # Select best run per fold by sum of monthly NKGE across calibration + validation periods
+  cv_results_best <- vapply(unique_cv, function(f) {
+    f_runs <- unique(cv_results_runs$run[cv_results_runs$fold == f])
+    scores <- vapply(f_runs, function(r_name) {
+      sub_r <- cv_results_runs[cv_results_runs$fold == f & cv_results_runs$run == r_name, , drop = FALSE]
+      tot <- 0
+      for (per in unique(sub_r$period)) {
+        sp <- sub_r[sub_r$period == per, , drop = FALSE]
+        for (m in unique(sp$month)) {
+          sm <- sp[sp$month == m, , drop = FALSE]
+          tot <- tot + 1 / (2 - KGE(sm$sim_flow_cfs, sm$flow_cfs))
+        }
+      }
+      tot
+    }, numeric(1L))
+    f_runs[which.max(scores)]
+  }, character(1L))
+  cv_results_runs_best <- cv_results_runs[cv_results_runs$run %in% cv_results_best, , drop = FALSE]
+  rownames(cv_results_runs_best) <- NULL
 
   cat("\tUsing the following CV best runs: ", paste(cv_results_best, collapse = ", "), "\n")
 
@@ -182,21 +197,29 @@ process_basin_cv <- function(basin, basin_seed) {
   }
 
   por_results_runs_list <- lapply(por_results_dir, function(por_run) {
-    calib <- data.table::fread(file.path(basin_dir, por_run, "optimal_daily.csv"))[-(1:366)]
-    if ("imputed" %in% names(calib)) calib[, imputed := NULL]
-    calib[, `:=`(period = "calb", run = por_run)]
+    calib <- read_csv_df(file.path(basin_dir, por_run, "optimal_daily.csv"))
+    calib <- calib[-seq_len(366L), , drop = FALSE]
+    if ("imputed" %in% names(calib)) calib$imputed <- NULL
+    calib$period <- "calb"
+    calib$run <- por_run
     calib
   })
-  por_results_runs <- data.table::rbindlist(por_results_runs_list)
+  por_results_runs <- rbind_dfs(por_results_runs_list)
 
-  por_scores <- por_results_runs[, list(
-    nkge = 1 / (2 - KGE(sim_flow_cfs, flow_cfs))
-  ), by = .(month, run)][, list(
-    nkge_sum = sum(nkge)
-  ), by = run]
-  por_results_best <- por_scores$run[which.max(por_scores$nkge_sum)]
-  por_results_runs_best <- por_results_runs[run == por_results_best]
-  por_results_runs_best[, wyear := ifelse(month >= 10L, year + 1L, year)]
+  por_run_names <- unique(por_results_runs$run)
+  por_scores <- vapply(por_run_names, function(r_name) {
+    sub_r <- por_results_runs[por_results_runs$run == r_name, , drop = FALSE]
+    sum(vapply(unique(sub_r$month), function(m) {
+      sm <- sub_r[sub_r$month == m, , drop = FALSE]
+      1 / (2 - KGE(sm$sim_flow_cfs, sm$flow_cfs))
+    }, numeric(1L)))
+  }, numeric(1L))
+  por_results_best <- por_run_names[which.max(por_scores)]
+  por_results_runs_best <- por_results_runs[por_results_runs$run == por_results_best, , drop = FALSE]
+  por_results_runs_best$wyear <- ifelse(
+    por_results_runs_best$month >= 10L, por_results_runs_best$year + 1L, por_results_runs_best$year
+  )
+  rownames(por_results_runs_best) <- NULL
 
   cat("\tUsing the following POR best run: ", por_results_best, "\n\n")
 
@@ -214,31 +237,50 @@ process_basin_cv <- function(basin, basin_seed) {
     basin_dir,
     paste0(if (logic_inst) "flow_instantaneous_" else "flow_daily_", basin, ".csv")
   )
-  peak_dt <- data.table::fread(peak_file)
-  peak_wy <- ifelse(peak_dt$month >= 10L, peak_dt$year + 1L, peak_dt$year)
-  peak_th <- stats::quantile(peak_dt$flow_cfs[peak_wy > 1981L], 0.95, na.rm = TRUE, names = FALSE)
+  peak_df <- read_csv_df(peak_file)
+  peak_wy <- ifelse(peak_df$month >= 10L, peak_df$year + 1L, peak_df$year)
+  peak_th <- stats::quantile(peak_df$flow_cfs[peak_wy > 1981L], 0.95, na.rm = TRUE, names = FALSE)
 
   if (logic_inst) {
     cv_95_list <- vector("list", length(unique_cv))
     for (k in seq_along(unique_cv)) {
       fold <- unique_cv[k]
       fold_run <- cv_results_best[k]
-      subdaily_valid <- data.table::fread(file.path(basin_dir, fold_run, "validation_6hr_inst.csv"))
-      subdaily_valid[, wyear := ifelse(month >= 10L, year + 1L, year)]
-      subdaily_valid <- subdaily_valid[wyear > 1981L & flow_cfs >= peak_th]
-      subdaily_valid[, `:=`(period = "valid", run = fold_run, fold = fold)]
-      subdaily_valid[, wyear := NULL]
+      subdaily_valid <- read_csv_df(file.path(basin_dir, fold_run, "validation_6hr_inst.csv"))
+      wy_v <- ifelse(subdaily_valid$month >= 10L, subdaily_valid$year + 1L, subdaily_valid$year)
+      keep <- wy_v > 1981L & !is.na(subdaily_valid$flow_cfs) & subdaily_valid$flow_cfs >= peak_th
+      subdaily_valid <- subdaily_valid[keep, , drop = FALSE]
+      subdaily_valid$period <- "valid"
+      subdaily_valid$run <- fold_run
+      subdaily_valid$fold <- fold
       cv_95_list[[k]] <- subdaily_valid
     }
-    cv_results_runs_best_95th <- data.table::rbindlist(cv_95_list)
+    cv_results_runs_best_95th <- rbind_dfs(cv_95_list)
 
-    por_results_runs_best_95th <- data.table::fread(file.path(basin_dir, por_results_best, "optimal_6hr_inst.csv"))
-    por_results_runs_best_95th[, wyear := ifelse(month >= 10L, year + 1L, year)]
-    por_results_runs_best_95th <- por_results_runs_best_95th[wyear > 1981L & flow_cfs >= peak_th]
-    por_results_runs_best_95th[, `:=`(period = "calb", run = por_results_best)]
+    por_results_runs_best_95th <- read_csv_df(file.path(basin_dir, por_results_best, "optimal_6hr_inst.csv"))
+    por_results_runs_best_95th$wyear <- ifelse(
+      por_results_runs_best_95th$month >= 10L,
+      por_results_runs_best_95th$year + 1L,
+      por_results_runs_best_95th$year
+    )
+    keep_por95 <- por_results_runs_best_95th$wyear > 1981L &
+      !is.na(por_results_runs_best_95th$flow_cfs) &
+      por_results_runs_best_95th$flow_cfs >= peak_th
+    por_results_runs_best_95th <- por_results_runs_best_95th[keep_por95, , drop = FALSE]
+    por_results_runs_best_95th$period <- "calb"
+    por_results_runs_best_95th$run <- por_results_best
+    rownames(por_results_runs_best_95th) <- NULL
   } else {
-    cv_results_runs_best_95th <- cv_results_runs_best[flow_cfs >= peak_th]
-    por_results_runs_best_95th <- por_results_runs_best[flow_cfs >= peak_th]
+    cv_results_runs_best_95th <- cv_results_runs_best[
+      !is.na(cv_results_runs_best$flow_cfs) & cv_results_runs_best$flow_cfs >= peak_th,
+      ,
+      drop = FALSE
+    ]
+    por_results_runs_best_95th <- por_results_runs_best[
+      !is.na(por_results_runs_best$flow_cfs) & por_results_runs_best$flow_cfs >= peak_th,
+      ,
+      drop = FALSE
+    ]
   }
 
   ##############################################
@@ -251,15 +293,18 @@ process_basin_cv <- function(basin, basin_seed) {
   # POR Stationary Bootstrap (vectorized + parallel)
   ##############################################
 
-  wy_counts <- por_results_runs_best[, .N, by = wyear]
-  wy_population <- sort(wy_counts[N > 360L]$wyear)
+  wy_tab <- table(por_results_runs_best$wyear)
+  wy_population <- sort(as.integer(names(wy_tab)[wy_tab > 360L]))
 
-  cv_wy_counts <- cv_results_runs_best[
-    period == "valid" & month == 1L & day == 1L & year %in% wy_population,
-    .N,
-    by = fold
+  cv_wy_sub <- cv_results_runs_best[
+    cv_results_runs_best$period == "valid" &
+      cv_results_runs_best$month == 1L &
+      cv_results_runs_best$day == 1L &
+      cv_results_runs_best$year %in% wy_population,
+    ,
+    drop = FALSE
   ]
-  cv_avg_length <- as.integer(round(mean(cv_wy_counts$N), 0))
+  cv_avg_length <- as.integer(round(mean(as.numeric(table(cv_wy_sub$fold))), 0))
 
   bs_stats <- prepare_bootstrap_stats(
     sim_daily = por_results_runs_best,
@@ -291,6 +336,7 @@ process_basin_cv <- function(basin, basin_seed) {
     r_dir_local <- R_DIR
     parallel::clusterExport(my_cluster, "r_dir_local", envir = environment())
     parallel::clusterEvalQ(my_cluster, {
+      sys.source(file.path(r_dir_local, "cli.R"), envir = .GlobalEnv)
       sys.source(file.path(r_dir_local, "metrics.R"), envir = .GlobalEnv)
       sys.source(file.path(r_dir_local, "cv_metrics.R"), envir = .GlobalEnv)
       NULL
@@ -305,10 +351,9 @@ process_basin_cv <- function(basin, basin_seed) {
       stats_obj = bs_stats,
       samp_sz = cv_avg_length
     )
-    bs_performance <- data.table::rbindlist(bs_parallel)
+    bs_performance <- rbind_dfs(bs_parallel)
   }
 
-  bs_performance <- as.data.frame(bs_performance, stringsAsFactors = FALSE)
   bs_performance$fold <- "BS"
   cat("Done\n")
 

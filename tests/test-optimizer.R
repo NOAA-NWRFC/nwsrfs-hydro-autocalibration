@@ -8,32 +8,33 @@ source(file.path(REPO_ROOT, "tests", "legacy_dds.R"))
 # Helper to load a basin's inputs for direct wrapper tests
 load_basin_data <- function(zone_dir, basin) {
   basin_dir <- file.path(REPO_ROOT, "runs", zone_dir, basin)
-  default_pars <- data.table::fread(file.path(basin_dir, "pars_default.csv"))[order(zone, name)]
-  limits <- data.table::fread(file.path(basin_dir, "pars_limits.csv"))
+  default_pars <- read_csv_df(file.path(basin_dir, "pars_default.csv"))
+  default_pars <- default_pars[order(default_pars$zone, default_pars$name), , drop = FALSE]
+  rownames(default_pars) <- NULL
+  limits <- read_csv_df(file.path(basin_dir, "pars_limits.csv"))
   zones <- sort(grep("-", as.character(unique(default_pars$zone)), fixed = TRUE, value = TRUE))
   n_zones <- length(zones)
   if (n_zones == 0L) zones <- paste0(basin, "-1")
   cu_zones <- sort(grep("-CU", zones, fixed = TRUE, value = TRUE))
 
-  forcing_raw <- lapply(zones, function(z) data.table::fread(file.path(basin_dir, paste0("forcing_por_", z, ".csv"))))
+  forcing_raw <- lapply(zones, function(z) read_csv_df(file.path(basin_dir, paste0("forcing_por_", z, ".csv"))))
   names(forcing_raw) <- zones
 
-  f1_dt <- data.table::as.data.table(forcing_raw[[1L]])
-  inst_grid <- f1_dt[, .(year, month, day, hour)]
-  daily_grid <- unique(f1_dt[, .(year, month, day)])
+  f1_df <- forcing_raw[[1L]]
+  inst_grid <- f1_df[, c("year", "month", "day", "hour"), drop = FALSE]
+  f1_dk <- make_date_key(f1_df, c("year", "month", "day"))
+  daily_grid <- f1_df[match(unique(f1_dk), f1_dk), c("year", "month", "day"), drop = FALSE]
+  rownames(daily_grid) <- NULL
 
-  obs_daily <- data.table::fread(file.path(basin_dir, paste0("flow_daily_", basin, ".csv")))
-  if ("Source" %in% names(obs_daily)) obs_daily[, Source := NULL]
-  obs_daily <- data.table::merge.data.table(obs_daily, daily_grid, by = c("year", "month", "day"), all.y = TRUE)
-  data.table::setorder(obs_daily, year, month, day)
+  obs_daily <- read_csv_df(file.path(basin_dir, paste0("flow_daily_", basin, ".csv")))
+  if ("Source" %in% names(obs_daily)) obs_daily$Source <- NULL
+  obs_daily <- merge_by_date(obs_daily, daily_grid, by = c("year", "month", "day"), all.y = TRUE)
 
   inst_file <- file.path(basin_dir, paste0("flow_instantaneous_", basin, ".csv"))
   obs_inst <- if (file.exists(inst_file)) {
-    oi <- data.table::fread(inst_file)
-    if ("Source" %in% names(oi)) oi[, Source := NULL]
-    oi <- data.table::merge.data.table(oi, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
-    data.table::setorder(oi, year, month, day, hour)
-    oi
+    oi <- read_csv_df(inst_file)
+    if ("Source" %in% names(oi)) oi$Source <- NULL
+    merge_by_date(oi, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
   } else {
     NULL
   }
@@ -42,11 +43,10 @@ load_basin_data <- function(zone_dir, basin) {
   upflow <- if (length(upflow_files) > 0L) {
     lids <- sub("\\.csv$", "", sub("^upflow_", "", basename(upflow_files)))
     res <- lapply(upflow_files, function(f) {
-      uf <- data.table::fread(f)
-      uf <- data.table::merge.data.table(uf, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
-      data.table::setorder(uf, year, month, day, hour)
-      uf[, flow_cfs := fill_na_locf(flow_cfs, max_fill = 4L)]
-      as.data.frame(uf, stringsAsFactors = FALSE)
+      uf <- read_csv_df(f)
+      uf <- merge_by_date(uf, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
+      uf$flow_cfs <- fill_na_locf(uf$flow_cfs, max_fill = 4L)
+      uf
     })
     names(res) <- lids
     res

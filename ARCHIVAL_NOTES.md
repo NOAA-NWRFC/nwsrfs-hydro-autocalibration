@@ -4,22 +4,23 @@ This document records the refactoring, dependency reduction, bug fixes, optimiza
 
 ## 1. Dependency and License Audit
 
-The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to **3 packages** (`nwsrfsr`, `data.table`, and `renv` on R 4.6.2, **zero GPL packages** — 100% Apache 2.0, MPL-2.0, and MIT).
+The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to **2 packages** (`nwsrfsr` and `renv` on R 4.6.2, **zero third-party and zero GPL packages** — 100% Apache 2.0 and MIT), pinned to a frozen Posit Package Manager snapshot (`2026-12-23`).
 
 | Removed Direct Dependency | License | Replacement |
 | --- | --- | --- |
 | `argparser` | GPL (>= 3) | Base-R CLI parser in [R/cli.R](R/cli.R) (supports `-ov` alias, `--key=val`, multi-value `nargs`) |
 | `ggthemes` | GPL-2 | Base `grDevices::palette.colors(8, "Okabe-Ito")` in [R/plots.R](R/plots.R) |
 | `ggplot2` (pulled 16 transitive deps) | MIT | Pure base-R plotting (`graphics`, `grDevices`, `stats`) in [R/plots.R](R/plots.R) |
-| `readr` (pulled GPL `bit`, `bit64`, `clipr`) | MIT (+ GPL transitive) | `data.table::fread()` / `fwrite(..., na = "NA", logical01 = FALSE)` |
-| `dplyr`, `tidyr`, `dtplyr`, `tibble` | MIT | Base R and `data.table` |
+| `data.table` | MPL-2.0 | Base `read.csv()`/`write.csv()`, `rowsum()`, and O(n) date-key `merge_by_date()` in [R/cli.R](R/cli.R) |
+| `readr` (pulled GPL `bit`, `bit64`, `clipr`) | MIT (+ GPL transitive) | Base `read_csv_df()` / `write_csv_df()` in [R/cli.R](R/cli.R) |
+| `dplyr`, `tidyr`, `dtplyr`, `tibble` | MIT | Base R (`rowsum()`, `match()`, `aggregate()`, `data.frame`) |
 | `stringr` | MIT | Base `grep()`, `grepl()`, `gsub()`, `sub()` |
 | `vctrs` | MIT | Base-R `fill_na_locf()` / `fill_na_nocb()` in [R/cli.R](R/cli.R) |
 | `rlang` | MIT | Base `stats::setNames()` and column renamer in [postprocess.R](postprocess.R) |
 | `crayon` | MIT | Plain console output (avoids ANSI artifacts in redirected logs and Windows terminals) |
 | `box` | MIT | Base `source()` / `sys.source()` resolved relative to each script's own path |
 
-**Remaining direct dependencies (2):** `nwsrfsr` (Apache 2.0, 0 deps) and `data.table` (MPL-2.0, 0 deps), plus `renv` (MIT) in `renv.lock`.
+**Remaining direct dependency (1):** `nwsrfsr` (Apache 2.0, 0 deps), plus `renv` (MIT) in `renv.lock`.
 
 **Clean-room `dds()` implementation:** Because the historical `dkneis/mcu` repository is no longer on GitHub and David Kneis's packages are typically GPL-licensed, `dds()` in [R/wrappers.R](R/wrappers.R) was rewritten clean-room directly from Tolson & Shoemaker (2007) Equations 1–4 with preallocated trace storage. The previous `dds()` and `ep_dds()` implementations are temporarily preserved in [tests/legacy_dds.R](tests/legacy_dds.R) solely for side-by-side parity testing and can be removed before final archival.
 
@@ -35,7 +36,7 @@ The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to 
 
 - **POR validation loop index ([cv-plots.R](cv-plots.R)):** Fixed `por_results_dir[i]` (stale index from the CV loop) to validate each POR directory independently.
 - **Windows drive-letter colons in `run_settings.txt` ([cv-plots.R](cv-plots.R)):** Replaced `read.table(..., sep = ":")` (which broke on `Input Directory: C:\...`) with anchored `^Objective Function:` line parsing.
-- **Multi-CU `rbindlist` argument ([R/wrappers.R](R/wrappers.R)):** Fixed `.id = "zone"` to `idcol = "zone"`.
+- **Multi-CU aggregation ([R/wrappers.R](R/wrappers.R)):** Fixed broken `.id = "zone"` in multi-CU aggregation and replaced with base `rowsum()` over sorted date keys.
 - **Multiple `--run` values ([postprocess.R](postprocess.R)):** Fixed `if (!is.na(run_dirs))` (error on length > 1 in R >= 4.2) to `if (!all(is.na(run_dirs)))`.
 - **CV forcing lookup ([run-controller.R](run-controller.R), [postprocess.R](postprocess.R)):** Replaced reliance on the leftover `zone` loop variable with explicit lookup of `^forcing_validation_cv_<fold>_.*\.csv$`.
 - **Plot edge cases ([R/plots.R](R/plots.R)):** Guarded burn-in slicing when `nrow(f_trace) <= 100`, replaced ignored `labs(main = ...)` with `title = ...`, replaced invalid `theme(legend.position = "best")` with `"right"`, and guarded zero-range parameters when normalizing `p_trace`.
@@ -61,8 +62,8 @@ Three hot-loop bottlenecks were refactored while keeping model physics and optim
 | `run-controller.R` `FSSO3` (100 iters, 2 cores) | 5.29 s | 3.17 s | 1.67× |
 | `run-controller.R` `SFLN2` (100 iters, 2 cores) | 10.16 s | 6.11 s | 1.66× |
 | `run-controller.R` `SAKW1` (100 iters, 2 cores) | 8.36 s | 5.45 s | 1.53× |
-| `postprocess.R` `SAKW1` + `SFLN2` | 7.71 s | 6.57 s | 1.17× |
-| `cv-plots.R` `FSSO3` (8,000 draws) | 27.14 s | 1.47 s | 18.42× |
+| `postprocess.R` `SAKW1` + `SFLN2` | 7.71 s | 5.25 s | 1.47× |
+| `cv-plots.R` `FSSO3` (8,000 draws) | 27.14 s | 1.75 s | 15.51× |
 
 On full 5,000-iteration calibrations, removing the quadratic `rbind.data.frame()` trace growth and repeated full-trace worker serialization provides additional savings beyond the 100-iteration smoke timings above.
 
@@ -70,7 +71,7 @@ On full 5,000-iteration calibrations, removing the quadratic `rbind.data.frame()
 
 All validation checks ran against isolated scratch copies, leaving existing `runs/` outputs untouched:
 
-- **Postprocessing parity (84 CSVs across 7 baseline runs):** All 52 CSVs for `FSSO3` (POR + CV folds 1–4), 15 CSVs for `SAKW1` (POR), and 17 CSVs for `SFLN2` (POR) matched pre-refactor outputs with **0 mismatches** and maximum relative difference `<= 5.3e-15` (pure `fwrite` vs `write_csv` 15-digit decimal formatting precision).
+- **Postprocessing parity (84 CSVs across 7 baseline runs):** All 52 CSVs for `FSSO3` (POR + CV folds 1–4), 15 CSVs for `SAKW1` (POR), and 17 CSVs for `SFLN2` (POR) matched pre-refactor outputs with **0 mismatches** and maximum relative difference `<= 1.0e-14` (`write.csv` vs `write_csv` 15-digit decimal formatting precision).
 - **`model_wrapper()` parity:** Daily simulated flows and objective values matched pre-refactor baselines to `0.000e+00` across `FSSO3`, `SFLN2`, and `SAKW1`.
 - **Clean-room `dds()` / `ep_dds()` parity:** Matched preserved [tests/legacy_dds.R](tests/legacy_dds.R) bit-for-bit on synthetic objectives and within `1e-12` on real `FSSO3` NWSRFS calls under both `FORK` and forced `PSOCK`.
 - **Bootstrap parity:** Centered sufficient-statistics bootstrap matched direct `NSE`/`pbias`/`KGE`/`rPearson` calculation to `< 1e-12` across all 5 temporal groupings.
@@ -92,7 +93,7 @@ Note on per-call timing: the local source build of `nwsrfsr 1.1.1` ran `fa_nwrfc
 
 ## 5. Base-R Plotting and Remaining Optional Cleanup
 
-All 7 figures in [R/plots.R](R/plots.R) (`objfun_trace.pdf`, `trajectories_best.pdf`, `scatter.pdf`, `annual_hydrographs.pdf`, `daily_cyclical.pdf`, `monthly.pdf`, and `<basin>_CV_Plot.png`) are rendered directly with base R (`graphics`, `grDevices`, `stats`) using the Okabe-Ito palette (`grDevices::palette.colors()`). After side-by-side visual evaluation against the previous `ggplot2` outputs, `ggplot2` and its 16 transitive dependencies were dropped, reducing `renv.lock` to 3 packages (`nwsrfsr`, `data.table`, `renv`) and making `cv-plots.R` 18.4× faster than the pre-refactor baseline.
+All 7 figures in [R/plots.R](R/plots.R) (`objfun_trace.pdf`, `trajectories_best.pdf`, `scatter.pdf`, `annual_hydrographs.pdf`, `daily_cyclical.pdf`, `monthly.pdf`, and `<basin>_CV_Plot.png`) are rendered directly with base R (`graphics`, `grDevices`, `stats`) using the Okabe-Ito palette (`grDevices::palette.colors()`). After side-by-side visual evaluation against the previous `ggplot2` outputs, `ggplot2` (plus its 16 transitive dependencies) and `data.table` were dropped, reducing `renv.lock` to 2 packages (`nwsrfsr` and `renv`) and making `cv-plots.R` 15.5× faster than the pre-refactor baseline.
 
 One optional cleanup remains before final archival:
 

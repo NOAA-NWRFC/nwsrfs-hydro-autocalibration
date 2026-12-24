@@ -55,13 +55,13 @@ test_that("R/plots.R renders all 7 plots using pure base R (no external plotting
     'bs <- data.frame(fold = "BS", metric = rep(c("nnse","npbias","R2","nkge"), each = 20), value = stats::runif(80, 0.5, 0.95), temporal = rep(c("All Daily", "Monthly Binned"), 40))',
     'cv <- data.frame(fold = rep(c("1","2"), 4), metric = rep(c("nnse","npbias","R2","nkge"), each = 2), value = stats::runif(8, 0.5, 0.95), temporal = "All Daily")',
     'plot_cv_summary(bs, cv, "TEST1", "results_cv_1_01, results_por_01", file.path(out_dir, "t7.png"))',
-    'if ("ggplot2" %in% loadedNamespaces()) stop("ggplot2 namespace was loaded during plot generation!")',
-    'cat("OK_NO_GGPLOT2\\n")'
+    'if (any(c("ggplot2", "data.table") %in% loadedNamespaces())) stop("Unexpected third-party namespace loaded during plot generation!")',
+    'cat("OK_PURE_BASE\\n")'
   ), probe)
 
   res <- run_rscript(probe)
   expect_identical(res$status, 0L, paste(res$output, collapse = "\n"))
-  expect_true(any(grepl("OK_NO_GGPLOT2", res$output, fixed = TRUE)))
+  expect_true(any(grepl("OK_PURE_BASE", res$output, fixed = TRUE)))
   for (f in c("t1.pdf", "t2.pdf", "t3.pdf", "t4.pdf", "t5.pdf", "t6.pdf", "t7.png")) {
     expect_true(file.size(file.path(tmp, f)) > 500, f)
   }

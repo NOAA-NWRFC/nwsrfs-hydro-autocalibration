@@ -14,7 +14,7 @@
 This repository contains the Northwest River Forecast Center (NWRFC) autocalibration tool for parameterizing National Weather Service River Forecast System (NWSRFS) models using an evolving dynamically dimensioned search (EDDS). NWSRFS, originally developed in the late 1970s, remains a core component of the NWS Community Hydrologic Prediction System (CHPS). This framework supports simultaneous calibration of a suite of NWSRFS models across multiple zones, including SAC-SMA, SNOW-17, Unit Hydrograph, LAG-K, CHANLOSS, and CONS_USE. See the [NWSRFS documentation](https://www.weather.gov/owp/oh_hrl_nwsrfs_users_manual_htm_xrfsdocpdf) for details on each model.
 
 - **Language:** R
-- **Direct Dependencies:** `nwsrfsr` (Apache 2.0) and `data.table` (MPL-2.0) only. Zero tidyverse, zero `ggplot2`, and zero GPL dependencies.
+- **Direct Dependencies:** `nwsrfsr` (Apache 2.0, zero transitive dependencies) only. Pure base R otherwise — zero third-party, zero tidyverse, zero `ggplot2`, zero `data.table`, and zero GPL dependencies.
 
 ## Installation
 
@@ -22,7 +22,7 @@ This repository contains the Northwest River Forecast Center (NWRFC) autocalibra
 
 1. Install [R](https://www.r-project.org/) (version 4.6.2 matches `renv.lock`, though R >= 4.1.0 works with Option 2). No compiler or system libraries are required when precompiled binaries are available.
 
-2. Clone the repository and restore the pinned environment (3 packages total: `nwsrfsr`, `data.table`, and `renv`, all Apache 2.0 / MPL-2.0 / MIT):
+2. Clone the repository and restore the pinned environment (2 packages total: `nwsrfsr` and `renv`, 100% Apache 2.0 / MIT):
 
 ```bash
 # Sample data is included in the repo and archived on Zenodo:
@@ -36,10 +36,10 @@ Rscript -e "renv::restore()"
 
 ### Option 2: Direct CRAN install (long-term fallback)
 
-Because this repository is unmaintained after archival, future R versions may outlive the `renv.lock` binary snapshot. If `renv::restore()` cannot find binaries on a newer R release, install the two direct packages from CRAN and run scripts with `Rscript --vanilla` (or remove `.Rprofile`):
+Because this repository is unmaintained after archival, future R versions may outlive the `renv.lock` binary snapshot. If `renv::restore()` cannot find binaries on a newer R release, install `nwsrfsr` directly from CRAN and run scripts with `Rscript --vanilla` (or remove `.Rprofile`):
 
 ```r
-install.packages(c("nwsrfsr", "data.table"))
+install.packages("nwsrfsr")
 ```
 
 **Notes:**
