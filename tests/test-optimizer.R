@@ -1,9 +1,7 @@
-# Tests for R/wrappers.R, clean-room dds() vs legacy dds_legacy(), ep_dds() vs
-# ep_dds_legacy(), fast model_wrapper() parity, warmup fix, and --seed determinism.
+# Tests for R/wrappers.R: dds() and ep_dds() behavior, fast model_wrapper()
+# parity, warmup and multi-CU fixes, --seed determinism, and --overwrite safety.
 
 cat("\n=== test-optimizer.R ===\n")
-
-source(file.path(REPO_ROOT, "tests", "legacy_dds.R"))
 
 # Helper to load a basin's inputs for direct wrapper tests
 load_basin_data <- function(zone_dir, basin) {
@@ -68,7 +66,7 @@ load_basin_data <- function(zone_dir, basin) {
   )
 }
 
-test_that("Clean-room dds() matches preserved dds_legacy() bit-for-bit on identical seed", {
+test_that("dds() respects bounds, improves monotonically, and replays deterministically", {
   sphere_fn <- function(p) c(obj_fun = sum((p - c(1.5, -2.0, 0.7, 3.1, -0.4))^2))
   bounds <- data.frame(
     name = paste0("x", 1:5),
@@ -81,22 +79,24 @@ test_that("Clean-room dds() matches preserved dds_legacy() bit-for-bit on identi
 
   RNGkind("L'Ecuyer-CMRG")
   set.seed(101L)
-  out_new <- dds(sphere_fn, bounds, f_best = f0, p_best = p0, c_iter = 0L, t_iter = 200L, p_iter = 100L, r = 0.2)
+  out1 <- dds(sphere_fn, bounds, f_best = f0, p_best = p0, c_iter = 0L, t_iter = 200L, p_iter = 100L, r = 0.2)
 
   RNGkind("L'Ecuyer-CMRG")
   set.seed(101L)
-  p_tr0 <- data.frame(matrix(p0, nrow = 1L)); names(p_tr0) <- names(p0)
-  f_tr0 <- data.frame(obj_fun = unname(f0))
-  out_old <- dds_legacy(sphere_fn, bounds, f_best = f0, p_best = p0, f_trace = f_tr0, p_trace = p_tr0,
-                        c_iter = 0L, t_iter = 200L, p_iter = 100L, r = 0.2)
+  out2 <- dds(sphere_fn, bounds, f_best = f0, p_best = p0, c_iter = 0L, t_iter = 200L, p_iter = 100L, r = 0.2)
 
-  expect_equal(unname(out_new$f_best), unname(out_old$f_best), tolerance = 0)
-  expect_equal(unname(out_new$p_best), unname(out_old$p_best), tolerance = 0)
-  expect_equal(unname(out_new$f_trace), unname(out_old$f_trace$obj_fun[-1L]), tolerance = 0)
-  expect_equal(unname(out_new$p_trace), unname(as.matrix(out_old$p_trace[-1L, ])), tolerance = 0)
+  expect_identical(length(out1$f_trace), 100L)
+  expect_identical(dim(out1$p_trace), c(100L, 5L))
+  expect_true(out1$f_best < f0, "DDS improved sphere objective")
+  expect_true(all(diff(out1$f_trace) <= 0), "f_trace is non-increasing")
+  expect_true(all(out1$p_trace >= -5 & out1$p_trace <= 5), "All candidates remain within bounds")
+  expect_equal(unname(out1$f_best), unname(out2$f_best), tolerance = 0)
+  expect_equal(unname(out1$p_best), unname(out2$p_best), tolerance = 0)
+  expect_equal(out1$f_trace, out2$f_trace, tolerance = 0)
+  expect_equal(out1$p_trace, out2$p_trace, tolerance = 0)
 })
 
-test_that("New ep_dds() matches preserved ep_dds_legacy() under both FORK and PSOCK", {
+test_that("ep_dds() is deterministic and matches bit-for-bit across FORK and PSOCK", {
   sphere_fn <- function(p) c(obj_fun = sum((p - c(1.5, -2.0, 0.7, 3.1, -0.4))^2))
   bounds <- data.frame(
     name = paste0("x", 1:5),
@@ -106,20 +106,20 @@ test_that("New ep_dds() matches preserved ep_dds_legacy() under both FORK and PS
   )
 
   # Test PSOCK explicitly on every platform (exercises Windows backend)
-  out_new <- suppressMessages(ep_dds(
+  out_psock1 <- suppressMessages(ep_dds(
     sphere_fn, bounds, t_iter = 40L, n_cores = 2L, r = 0.2,
     seed = 777L, r_dir = R_DIR, cluster_type = "PSOCK"
   ))
-  out_old <- suppressMessages(ep_dds_legacy(
+  out_psock2 <- suppressMessages(ep_dds(
     sphere_fn, bounds, t_iter = 40L, n_cores = 2L, r = 0.2,
     seed = 777L, r_dir = R_DIR, cluster_type = "PSOCK"
   ))
 
-  expect_equal(unname(out_new$f_best), unname(out_old$f_best), tolerance = 1e-12)
-  expect_equal(unname(out_new$p_best), unname(out_old$p_best), tolerance = 1e-12)
-  expect_equal(out_new$f_trace$obj_fun, out_old$f_trace$obj_fun, tolerance = 1e-12)
-  expect_equal(as.matrix(out_new$p_trace), as.matrix(out_old$p_trace), tolerance = 1e-12)
-  expect_identical(nrow(out_new$f_trace), 41L)
+  expect_identical(nrow(out_psock1$f_trace), 41L)
+  expect_true(out_psock1$f_best < out_psock1$f_trace$obj_fun[1L], "ep_dds improved objective")
+  expect_equal(unname(out_psock1$f_best), unname(out_psock2$f_best), tolerance = 0)
+  expect_equal(unname(out_psock1$p_best), unname(out_psock2$p_best), tolerance = 0)
+  expect_equal(out_psock1$f_trace$obj_fun, out_psock2$f_trace$obj_fun, tolerance = 0)
 
   # On Unix, verify FORK produces bit-for-bit identical result to PSOCK
   if (.Platform$OS.type != "windows") {
@@ -127,42 +127,10 @@ test_that("New ep_dds() matches preserved ep_dds_legacy() under both FORK and PS
       sphere_fn, bounds, t_iter = 40L, n_cores = 2L, r = 0.2,
       seed = 777L, r_dir = R_DIR, cluster_type = "FORK"
     ))
-    expect_equal(unname(out_fork$f_best), unname(out_new$f_best), tolerance = 0)
-    expect_equal(unname(out_fork$p_best), unname(out_new$p_best), tolerance = 0)
+    expect_equal(unname(out_fork$f_best), unname(out_psock1$f_best), tolerance = 0)
+    expect_equal(unname(out_fork$p_best), unname(out_psock1$p_best), tolerance = 0)
+    expect_equal(out_fork$f_trace$obj_fun, out_psock1$f_trace$obj_fun, tolerance = 0)
   }
-})
-
-test_that("New ep_dds() + ctx matches ep_dds_legacy() on real FSSO3 NWSRFS model calls", {
-  d <- load_basin_data("1zone", "FSSO3")
-  env <- load_obj_funs(R_DIR)
-  bounds <- data.frame(
-    name = names(d$lower),
-    min = unname(d$lower),
-    max = unname(d$upper),
-    stringsAsFactors = FALSE
-  )
-  ctx <- prepare_model_context(
-    p_names = names(d$lower), dt_hours = 6L, default_pars = d$default_pars,
-    obs_daily = d$obs_daily, obs_inst = d$obs_inst,
-    forcing_raw = d$forcing_raw, upflow = d$upflow, obj_fun = "kge_NULL",
-    n_zones = d$n_zones, cu_zones = d$cu_zones, obj_funs_env = env
-  )
-
-  out_new <- suppressMessages(ep_dds(
-    fn = model_wrapper, p_bounds = bounds, t_iter = 10L, n_cores = 2L, r = 0.2,
-    seed = 321L, r_dir = R_DIR, cluster_type = "PSOCK", ctx = ctx
-  ))
-  out_old <- suppressMessages(ep_dds_legacy(
-    fn = model_wrapper, p_bounds = bounds, t_iter = 10L, n_cores = 2L, r = 0.2,
-    seed = 321L, r_dir = R_DIR, cluster_type = "PSOCK",
-    p_names = names(d$lower), dt_hours = 6L, default_pars = d$default_pars,
-    obs_daily = d$obs_daily, obs_inst = d$obs_inst, forcing_raw = d$forcing_raw,
-    upflow = d$upflow, obj_fun = "kge_NULL", n_zones = d$n_zones, cu_zones = d$cu_zones
-  ))
-
-  expect_equal(unname(out_new$f_best), unname(out_old$f_best), tolerance = 1e-12)
-  expect_equal(unname(out_new$p_best), unname(out_old$p_best), tolerance = 1e-12)
-  expect_equal(out_new$f_trace$obj_fun, out_old$f_trace$obj_fun, tolerance = 1e-12)
 })
 
 test_that("Instantaneous warmup slice drops rows 1:1460 (not every 4th row) (regression)", {
@@ -404,4 +372,38 @@ test_that("Multi-CU model_wrapper() subtracts summed net diversions once (no dou
                                  (cu_raw[["SFLN2-CU2"]]$qdiv - cu_raw[["SFLN2-CU2"]]$qrfout))
   expect_true(any(abs(cu_in$flow - expected_qadj) > 1e-3), "CU zones actually diverted flow")
   expect_equal(res_2cu_act$sim_flow_cfs, expected_qadj[-seq_len(365L)], tolerance = 1e-10)
+})
+
+test_that("run-controller.R --overwrite preserves existing results when input validation fails", {
+  tmp <- tempfile("overwrite_safe_")
+  dir.create(tmp, recursive = TRUE)
+  on.exit(unlink(tmp, recursive = TRUE, force = TRUE), add = TRUE)
+
+  copy_basin_inputs(REPO_ROOT, "1zone", "FSSO3", tmp)
+  basin_dir <- file.path(tmp, "FSSO3")
+  existing_dir <- file.path(basin_dir, "results_por_01")
+  dir.create(existing_dir, recursive = TRUE)
+  sentinel_file <- file.path(existing_dir, "pars_optimal.csv")
+  writeLines("sentinel_keep", sentinel_file)
+
+  # Remove a required input so run-controller.R fails during Input Setup
+  unlink(file.path(basin_dir, "pars_limits.csv"))
+
+  rc <- file.path(REPO_ROOT, "run-controller.R")
+  r_ov <- run_rscript(c(
+    rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL",
+    "--iterations", "10", "--num_cores", "1", "--overwrite"
+  ))
+  expect_true(r_ov$status != 0L, "Failed run exits non-zero when pars_limits.csv is missing")
+  expect_true(file.exists(sentinel_file), "Existing pars_optimal.csv is preserved after failed --overwrite")
+  expect_identical(readLines(sentinel_file), "sentinel_keep")
+
+  # Without --overwrite, a failed run must also not create an empty results_por_02 directory
+  r_new <- run_rscript(c(
+    rc, "--dir", tmp, "--basin", "FSSO3", "--objfun", "kge_NULL",
+    "--iterations", "10", "--num_cores", "1"
+  ))
+  expect_true(r_new$status != 0L, "Failed non-overwrite run exits non-zero")
+  expect_false(dir.exists(file.path(basin_dir, "results_por_02")),
+               "No empty results_por_02 directory created on input failure")
 })

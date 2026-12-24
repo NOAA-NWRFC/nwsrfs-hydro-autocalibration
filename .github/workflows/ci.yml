@@ -53,7 +53,7 @@ jobs:
         shell: bash
         run: Rscript test-parallel.R PSOCK
 
-      # Unit, regression, parity (clean-room vs legacy DDS, bootstrap suffstats),
+      # Unit, regression, optimizer bounds/determinism, bootstrap suffstats parity,
       # --seed determinism (FORK & PSOCK), any-cwd, and base-R plotting tests.
       - name: Run archival test suite
         shell: bash

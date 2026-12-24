@@ -46,6 +46,8 @@ install.packages("nwsrfsr")
 
 - The code has been tested only with a 6-hour timestep. Use with other timesteps may require additional configuration and validation.
 - All scripts resolve `R/` modules relative to their own file location, so they can be invoked from any working directory on Linux, macOS, and Windows.
+- **Reproducing the 2026 JAWRA paper:** This archival release fixes an instantaneous-flow warmup slicing bug and multi-CU natural-flow aggregation, so calibrations using instantaneous-flow objectives (such as `lognse_kge`) can converge to different optimal parameters than the published study. To reproduce the paper results verbatim, check out the `paper-submission` tag.
+- **Pinned `nwsrfsr` version:** `renv.lock` pins CRAN `nwsrfsr` 1.0.3 (the latest CRAN release at archival time), which predates the v1.1.0 CONSUSE and `duamel` fixes in `nwsrfs-hydro-models`. On `SFLN2` (the CONSUSE example basin), `nwsrfsr` 1.0.3 and 1.1.1 differ by up to 0.02 cfs in daily simulated flow (see [ARCHIVAL_NOTES.md](ARCHIVAL_NOTES.md)); `FSSO3` and `SAKW1` are bit-for-bit identical.
 
 ## Example Calibrations
 
@@ -97,15 +99,14 @@ ARCHIVAL_NOTES.md       # record of archival refactoring, benchmarks, and valida
 R/
   ├── cli.R             # base-R CLI parser, path helpers, core resolver, NA fills
   ├── cluster.R         # worker cluster setup (FORK on Unix, sequential PSOCK on Windows)
-  ├── cv_metrics.R      # CV summaries and sufficient-statistics stationary bootstrap
+  ├── cv_metrics.R      # CV summaries and sufficient-statistics water-year resampling
   ├── metrics.R         # goodness-of-fit metrics (from published primary formulas)
   ├── obj_fun.R         # objective functions (edit this to add your own)
   ├── plots.R           # pure base-R diagnostic and CV summary plots
-  ├── wrappers.R        # pre-indexed model wrapper, EDDS, and clean-room DDS
+  ├── wrappers.R        # pre-indexed model wrapper, EDDS, and DDS
   └── test-metrics.R    # optional validation of R/metrics.R against hydroGOF
 tests/
   ├── run-tests.R       # standalone test suite runner (zero test framework deps)
-  ├── legacy_dds.R      # preserved pre-archival dds()/ep_dds() for parity testing
   └── test-*.R          # CLI, metrics, obj_fun, optimizer, postprocess, CV, cwd tests
 runs/                   # basin input data and (ignored) calibration output
 ```
@@ -116,7 +117,7 @@ Refer to the example basins under `runs/` for the expected directory structure a
 
 ```text
 [LID]/
-  ├── flow_daily_[LID].csv             # Daily average flow observations (optional)
+  ├── flow_daily_[LID].csv             # Daily average flow observations (required)
   ├── flow_instantaneous_[LID].csv     # Instantaneous flow observations (optional)
   ├── forcing_por_[LID]-[zone #].csv   # Forcing data for each zone (MAP, MAT, PTPS)
   ├── pars_default.csv                 # Default parameter file (-99 marks optimized parameters)
@@ -135,7 +136,7 @@ Refer to the example basins under `runs/` for the expected directory structure a
 - `zone #`: Numeric zone ID (at least one required unless calibrating a routing-only reach).
 - `fold #`: Numeric cross-validation fold ID starting at 1.
 - `RR LID`: Upstream reach LID (for example, `WCHW1` routed into `SAKW1`).
-- At least one daily or instantaneous observed flow file is required.
+- `flow_daily_[LID].csv` is required for calibration, postprocessing, and CV plots. `flow_instantaneous_[LID].csv` is optional unless `--objfun` includes an instantaneous flow component (anything other than `*_NULL`).
 
 ## Autocalibration Steps
 
@@ -219,7 +220,7 @@ If `--basins` or `--run` is omitted, all completed runs for all basins under `--
 
 ### 3. `cv-plots.R`
 
-Compares CV validation metrics against a stationary bootstrap of the best POR run and writes `<basin>_CV_Plot.png` into `<dir>/cv_plots`.
+Compares CV validation metrics against a water-year resampling envelope of the best POR run and writes `<basin>_CV_Plot.png` into `<dir>/cv_plots`.
 
 ```text
 usage: cv-plots.R [--help] [--cleanup] [--dir DIR] [--basins BASINS ...]
@@ -246,7 +247,7 @@ Rscript cv-plots.R --dir runs/2zone --basins WGCM8 SAKW1 --seed 42
 **Notes:**
 
 - When multiple POR or CV runs exist for a fold, the run with the highest monthly NKGE sum is selected.
-- Stationary bootstrapping draws `x`-year water-year samples from POR (`x` = rounded mean CV fold length) for a fixed total of `--n_boot` iterations (default 8,000), split evenly across workers so total draws do not vary with core count.
+- Resampling (labeled "Stationary Bootstrapping" on the CV plot to match the published figures) draws `x` distinct water years without replacement from POR (`x` = rounded mean CV fold length) for a fixed total of `--n_boot` draws (default 8,000), split evenly across workers so total draws do not vary with core count.
 
 ## Additional Info
 
@@ -314,7 +315,7 @@ If adapting this code, please credit this repository as the original source.
 
 ## Acknowledgments
 
-The dynamically dimensioned search (DDS) step in [R/wrappers.R](R/wrappers.R) is a clean-room Apache-2.0 implementation of Equations 1–4 from:
+The dynamically dimensioned search (DDS) step in [R/wrappers.R](R/wrappers.R) is an independent Apache-2.0 reimplementation of Equations 1–4 from:
 
 Tolson, B. A., and C. A. Shoemaker. 2007. "Dynamically dimensioned search algorithm for computationally efficient watershed model calibration." _Water Resources Research_ 43, W01413. [https://doi.org/10.1029/2005WR004723](https://doi.org/10.1029/2005WR004723)
 

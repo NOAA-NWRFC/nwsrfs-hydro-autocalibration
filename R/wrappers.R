@@ -760,7 +760,7 @@ ep_dds <- function(fn, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
 
 #' Dynamically Dimensioned Search (DDS) chunk runner.
 #'
-#' Clean-room Apache-2.0 implementation directly from Tolson & Shoemaker (2007),
+#' Independent Apache-2.0 reimplementation of Tolson & Shoemaker (2007),
 #' Equations 1-4:
 #'
 #'   Tolson, B. A. and Shoemaker, C. A. (2007). Dynamically dimensioned search

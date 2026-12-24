@@ -22,13 +22,13 @@ The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to 
 
 **Remaining direct dependency (1):** `nwsrfsr` (Apache 2.0, 0 deps), plus `renv` (MIT) in `renv.lock`.
 
-**Clean-room `dds()` implementation:** Because the historical `dkneis/mcu` repository is no longer on GitHub and David Kneis's packages are typically GPL-licensed, `dds()` in [R/wrappers.R](R/wrappers.R) was rewritten clean-room directly from Tolson & Shoemaker (2007) Equations 1–4 with preallocated trace storage. The previous `dds()` and `ep_dds()` implementations are temporarily preserved in [tests/legacy_dds.R](tests/legacy_dds.R) solely for side-by-side parity testing and can be removed before final archival.
+**Independent `dds()` reimplementation:** Because the historical `dkneis/mcu` repository is no longer on GitHub and David Kneis's packages are typically GPL-licensed, `dds()` in [R/wrappers.R](R/wrappers.R) was independently reimplemented from Tolson & Shoemaker (2007) Equations 1–4 with preallocated trace storage. The previous `dds()` and `ep_dds()` implementations were verified against the reimplementation during refactoring and then removed from the archival tree (they remain in Git history and earlier tags).
 
 ## 2. Bug Fixes
 
 ### Numerical / Scientific Fixes
 
-- **Warmup exclusion ([R/wrappers.R](R/wrappers.R), [run-controller.R](run-controller.R)):** Fixed `[-(1:365 * 4)]` operator precedence (which previously dropped every 4th row `4, 8, ..., 1460` instead of the full first year) and switched both daily and instantaneous warmup exclusion to simulation-index filtering (`.day_idx > 365`, `.inst_idx > 365 * (24 / dt_hours)`), rejecting insufficient post-warmup observations for active objective components while allowing unused `NULL` components to remain empty.
+- **Warmup exclusion ([R/wrappers.R](R/wrappers.R), [run-controller.R](run-controller.R)):** Fixed `[-(1:365 * 4)]` operator precedence (which previously dropped every 4th row `4, 8, ..., 1460` instead of the full first year) and switched both daily and instantaneous warmup exclusion to simulation-index filtering (`.day_idx > 365`, `.inst_idx > 365 * (24 / dt_hours)`), rejecting insufficient post-warmup observations for active objective components while allowing unused `NULL` components to remain empty. Because the `paper-submission` tag carried the `[-(1:365 * 4)]` bug, objectives using instantaneous flow (such as `lognse_kge`) now score differently and can calibrate to different optimal parameters; check out `paper-submission` to reproduce the published paper verbatim.
 - **Multi-CU natural flow double-counting ([R/wrappers.R](R/wrappers.R), [postprocess.R](postprocess.R)):** Fixed multi-CU aggregation (which previously summed `qadj = qnat + qrfout - qdiv` across CU zones, multiplying `qnat` by the number of CU zones in daily flow while instantaneous flow subtracted net diversions only once) to sum net diversions `qdiv - qrfout` across CU zones and subtract them from the original daily `qnat` once. Single-CU basins (`SFLN2`) are unchanged.
 - **Console progress metric slicing ([R/wrappers.R](R/wrappers.R)):** Removed the duplicate `[-(1:365 * 4)]` slice applied to already-daily progress simulations in `ep_dds()`.
 - **KGE / KGElf weight forwarding ([R/obj_fun.R](R/obj_fun.R)):** Moved `s = s` inside `KGE(..., s = s)` and `KGElf(..., s = s)` (previously passed to `with()` and silently ignored).
@@ -36,6 +36,7 @@ The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to 
 ### Correctness, Edge-Case, and Windows Fixes
 
 - **POR validation loop index ([cv-plots.R](cv-plots.R)):** Fixed `por_results_dir[i]` (stale index from the CV loop) to validate each POR directory independently.
+- **`--overwrite` input validation order ([run-controller.R](run-controller.R)):** Moved results directory deletion and creation after input loading, warmup validation, and objective function checks so a failed `--overwrite` run preserves existing results and failed non-overwrite runs do not leave empty results directories.
 - **Non-finite CV/POR scores with `--cleanup` and empty Q95 subsets ([cv-plots.R](cv-plots.R)):** Guarded `which.max()` when all candidate runs in a CV fold or POR have non-finite monthly KGE so `--cleanup` never deletes POR/CV runs without a valid winner (skipping the basin with a diagnostic instead), and sized Q95 metadata columns (`period`, `run`, `fold`) to `nrow()` so zero-row high-flow subsets are omitted cleanly.
 - **Windows drive-letter colons in `run_settings.txt` ([cv-plots.R](cv-plots.R)):** Replaced `read.table(..., sep = ":")` (which broke on `Input Directory: C:\...`) with anchored `^Objective Function:` line parsing.
 - **Multiple `--run` values ([postprocess.R](postprocess.R)):** Fixed `if (!is.na(run_dirs))` (error on length > 1 in R >= 4.2) to `if (!all(is.na(run_dirs)))`.
@@ -47,11 +48,11 @@ The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to 
 
 ## 3. Performance Optimizations and Benchmarks
 
-Three hot-loop bottlenecks were refactored while keeping model physics and optimization trajectories identical:
+Three hot-loop bottlenecks were refactored without changing model physics or optimization trajectories (aside from the explicit warmup and multi-CU bug fixes in Section 2 relative to `paper-submission`):
 
 1. **`dds()` / `ep_dds()` trace storage and IPC ([R/wrappers.R](R/wrappers.R)):** Preallocated numeric `p_trace` matrices and `f_trace` vectors per worker chunk, stopped shipping full trace history back and forth on every check-in, and exported the read-only model context once per run (major reduction in Windows PSOCK socket serialization).
 2. **`model_wrapper()` precomputed context ([R/wrappers.R](R/wrappers.R)):** Precomputed integer index maps once before optimization (`prepare_model_context()`) for parameter updates, CU mirroring, daily `rowsum()` aggregation, and pre-aligned observed flows, removing per-iteration `merge.data.table()`, sorting, and tidyverse conversions.
-3. **Vectorized stationary bootstrap ([R/cv_metrics.R](R/cv_metrics.R)):** Precomputed six centered additive sums (`n`, `sum_ds`, `sum_do`, `sum_ds2`, `sum_do2`, `sum_dso`) per water year (and per water-year × month) once before bootstrapping so each draw evaluates `NNSE`, `NPBIAS`, `NKGE`, and `R2` directly from 6-element column sums instead of running 5 `dplyr`/`tidyr` pipelines per draw.
+3. **Vectorized water-year resampling ([R/cv_metrics.R](R/cv_metrics.R)):** Precomputed six centered additive sums (`n`, `sum_ds`, `sum_do`, `sum_ds2`, `sum_do2`, `sum_dso`) per water year (and per water-year × month) once before resampling (labeled "Stationary Bootstrapping" on the CV plot) so each draw evaluates `NNSE`, `NPBIAS`, `NKGE`, and `R2` directly from 6-element column sums instead of running 5 `dplyr`/`tidyr` pipelines per draw.
 
 ### Measured Timings (Apple M5, R 4.6.2, `nwsrfsr` 1.0.3)
 
@@ -74,7 +75,7 @@ All validation checks ran against isolated scratch copies, leaving existing `run
 
 - **Postprocessing parity (84 CSVs across 7 baseline runs):** All 52 CSVs for `FSSO3` (POR + CV folds 1–4), 15 CSVs for `SAKW1` (POR), and 17 CSVs for `SFLN2` (POR) matched pre-refactor outputs with **0 mismatches** and maximum relative difference `<= 1.0e-14` (`write.csv` vs `write_csv` 15-digit decimal formatting precision).
 - **`model_wrapper()` parity:** Daily simulated flows and objective values matched pre-refactor baselines to `0.000e+00` across `FSSO3`, `SFLN2`, and `SAKW1`.
-- **Clean-room `dds()` / `ep_dds()` parity:** Matched preserved [tests/legacy_dds.R](tests/legacy_dds.R) bit-for-bit on synthetic objectives and within `1e-12` on real `FSSO3` NWSRFS calls under both `FORK` and forced `PSOCK`.
+- **Independent `dds()` / `ep_dds()` parity:** Prior to removing the legacy harness from the repository, the reimplementation matched it bit-for-bit on synthetic objectives and within `1e-12` on real `FSSO3` NWSRFS calls under both `FORK` and forced `PSOCK`. [tests/test-optimizer.R](tests/test-optimizer.R) continues to test bounds, monotonic improvement, and `FORK`/`PSOCK` determinism directly.
 - **Bootstrap parity:** Centered sufficient-statistics bootstrap matched direct `NSE`/`pbias`/`KGE`/`rPearson` calculation to `< 1e-12` across all 5 temporal groupings.
 - **Metrics vs `hydroGOF`:** 345/345 checks passed with 0 mismatches (`tol = 1e-9`).
 - **Parallel backend & Windows PSOCK:** `test-parallel.R` passed 9/9 checks under both `FORK` and forced `PSOCK`; `--seed` replay produced bit-for-bit identical `pars_optimal.csv` and `objfun_trace.csv` across `FORK` and forced `PSOCK`.
@@ -82,7 +83,7 @@ All validation checks ran against isolated scratch copies, leaving existing `run
 
 ### CRAN `nwsrfsr 1.0.3` vs. GitHub `nwsrfsr 1.1.1`
 
-The full test suite ([tests/run-tests.R](tests/run-tests.R), 26 tests) and `test-parallel.R` (`FORK` and `PSOCK`) passed completely on both CRAN `nwsrfsr 1.0.3` (31.9 s) and GitHub `nwsrfsr` tag `v1.1.1` (24.6 s). Direct model comparison on Aug 12 optimal parameters:
+The full test suite ([tests/run-tests.R](tests/run-tests.R), 26 tests) and `test-parallel.R` (`FORK` and `PSOCK`) passed completely on both CRAN `nwsrfsr 1.0.3` (29.4 s) and GitHub `nwsrfsr` tag `v1.1.1` (22.9 s). Direct model comparison on Aug 12 optimal parameters:
 
 | Basin | `1.0.3` Obj | `1.1.1` Obj | Max Daily Flow Diff | Notes |
 | --- | ---: | ---: | ---: | --- |
@@ -92,10 +93,6 @@ The full test suite ([tests/run-tests.R](tests/run-tests.R), 26 tests) and `test
 
 Note on per-call timing: the local source build of `nwsrfsr 1.1.1` ran `fa_nwrfc` (15.0 ms vs 4.4 ms) and `sac_snow_uh` (22.7 ms vs 11.7 ms) slower per call on `FSSO3` than the CRAN `1.0.3` binary, while end-to-end `nwsrfs_run()` and the test suite ran faster on `1.1.1` due to vectorized date parsing.
 
-## 5. Base-R Plotting and Remaining Optional Cleanup
+## 5. Base-R Plotting
 
 All 7 figures in [R/plots.R](R/plots.R) (`objfun_trace.pdf`, `trajectories_best.pdf`, `scatter.pdf`, `annual_hydrographs.pdf`, `daily_cyclical.pdf`, `monthly.pdf`, and `<basin>_CV_Plot.png`) are rendered directly with base R (`graphics`, `grDevices`, `stats`) using the Okabe-Ito palette (`grDevices::palette.colors()`). After side-by-side visual evaluation against the previous `ggplot2` outputs, `ggplot2` (plus its 16 transitive dependencies) and `data.table` were dropped, reducing `renv.lock` to 2 packages (`nwsrfsr` and `renv`) and making `cv-plots.R` 15.5× faster than the pre-refactor baseline.
-
-One optional cleanup remains before final archival:
-
-- Delete [tests/legacy_dds.R](tests/legacy_dds.R) and its comparison tests in [tests/test-optimizer.R](tests/test-optimizer.R) once side-by-side legacy validation is no longer needed.

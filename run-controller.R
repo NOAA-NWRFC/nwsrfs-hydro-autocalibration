@@ -126,37 +126,6 @@ settings_message <- paste0(
 message("")
 message(settings_message)
 
-##########################################################################
-#################### Directory Setup
-##########################################################################
-
-results_dir_prefix <- "results"
-if (cv) results_dir_prefix <- paste0(results_dir_prefix, "_cv_", fold)
-if (por) results_dir_prefix <- paste0(results_dir_prefix, "_por")
-
-plot_dir <- "plots"
-
-results_dirs <- list.files(basin_dir, pattern = paste0("^", results_dir_prefix, "_"))
-results_dir <- ""
-postfix_i <- 0L
-while (!nzchar(results_dir)) {
-  postfix_i <- postfix_i + 1L
-  postfix <- sprintf("_%02d", postfix_i)
-  potential_dir <- paste0(results_dir_prefix, postfix)
-  if (!(potential_dir %in% results_dirs) || overwrite) results_dir <- potential_dir
-}
-
-output_path <- file.path(basin_dir, results_dir)
-if (overwrite && dir.exists(output_path)) {
-  unlink(output_path, recursive = TRUE, force = TRUE)
-}
-
-plot_path <- file.path(output_path, plot_dir)
-dir.create(output_path, showWarnings = FALSE, recursive = TRUE)
-dir.create(plot_path, showWarnings = FALSE, recursive = TRUE)
-
-cat("Outputting results to:", output_path, "\n")
-
 #######################################################################
 #################### Input Setup
 #######################################################################
@@ -280,6 +249,37 @@ tryCatch(
     stop(paste("Objective Function had the following error, exiting:", conditionMessage(e)), call. = FALSE)
   }
 )
+
+##########################################################################
+#################### Directory Setup
+##########################################################################
+
+results_dir_prefix <- "results"
+if (cv) results_dir_prefix <- paste0(results_dir_prefix, "_cv_", fold)
+if (por) results_dir_prefix <- paste0(results_dir_prefix, "_por")
+
+plot_dir <- "plots"
+
+results_dirs <- list.files(basin_dir, pattern = paste0("^", results_dir_prefix, "_"))
+results_dir <- ""
+postfix_i <- 0L
+while (!nzchar(results_dir)) {
+  postfix_i <- postfix_i + 1L
+  postfix <- sprintf("_%02d", postfix_i)
+  potential_dir <- paste0(results_dir_prefix, postfix)
+  if (!(potential_dir %in% results_dirs) || overwrite) results_dir <- potential_dir
+}
+
+output_path <- file.path(basin_dir, results_dir)
+if (overwrite && dir.exists(output_path)) {
+  unlink(output_path, recursive = TRUE, force = TRUE)
+}
+
+plot_path <- file.path(output_path, plot_dir)
+dir.create(output_path, showWarnings = FALSE, recursive = TRUE)
+dir.create(plot_path, showWarnings = FALSE, recursive = TRUE)
+
+cat("Outputting results to:", output_path, "\n")
 
 # Export chosen objective function source
 dput(obj_funs[[paste0(obj_fun, "_obj")]], file = file.path(output_path, "objfun_code.R"))
