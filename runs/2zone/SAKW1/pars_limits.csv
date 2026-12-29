@@ -70,7 +70,7 @@ pet_scale_SAKW1,SAKW1,0.5,1.5
 pet_p_redist_SAKW1,SAKW1,0,0.5
 pet_std_SAKW1,SAKW1,0.1,20
 pet_shift_SAKW1,SAKW1,-15,15
-ptps_scale_SAKW1,SAKW1,0.5,1.5
-ptps_p_redist_SAKW1,SAKW1,0,0.5
-ptps_std_SAKW1,SAKW1,0.1,20
-ptps_shift_SAKW1,SAKW1,-15,15
+pxtemp_SAKW1-1,SAKW1-1,0,3
+talr_SAKW1-1,SAKW1-1,0.3,0.9
+pxtemp_SAKW1-2,SAKW1-2,0,3
+talr_SAKW1-2,SAKW1-2,0.3,0.9

@@ -94,13 +94,10 @@ init_swe,snow,WCHW1-2,0
 alat,snow,WCHW1-2,48.016
 elev,snow,WCHW1-2,1443.43
 zone_area,uh,WCHW1-1,190.438
-unit_shape,uh,WCHW1-1,-99
-unit_toc,uh,WCHW1-1,29.81532552
-unit_toc_adj,uh,WCHW1-1,-99
+unit_shape,uh,WCHW1,-99
+unit_toc,uh,WCHW1,29.81532552
+unit_toc_adj,uh,WCHW1,-99
 zone_area,uh,WCHW1-2,205
-unit_shape,uh,WCHW1-2,-99
-unit_toc,uh,WCHW1-2,24.97739366
-unit_toc_adj,uh,WCHW1-2,-99
 n_clmods,chanloss,WCHW1,0
 map_scale,fa,WCHW1,-99
 map_p_redist,fa,WCHW1,-99
