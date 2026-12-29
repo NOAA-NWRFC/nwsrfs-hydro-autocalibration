@@ -82,8 +82,26 @@ test_that("Centered sufficient-statistics bootstrap matches direct metric calcul
   }
 
   # Edge case: fewer than 2 valid pairs returns NA cleanly (no -Inf divide-by-zero artifact)
-  m_one <- metrics_from_suffstats(c(1, 0, 0, 0, 0, 0), 10, 10)
+  m_one <- metrics_from_suffstats(c(1, 0, 0, 0, 0, 0, 10), 10, 10)
   expect_true(all(is.na(m_one)))
+})
+
+test_that("Dry bootstrap draws remain undefined when the pool contains wet years", {
+  # Two dry Aprils and one wet April. Reconstructing the dry mean from the
+  # pooled mean previously gave a finite NPBIAS near -9.3e15.
+  obs <- c(rep(0, 60), 1:30 + 0.02)
+  sim <- rep(2:31, 3)
+  wy <- rep(1:3, each = 30)
+  st <- precompute_wy_suffstats(sim, obs, wy, 1:3)
+  dry <- metrics_from_suffstats(colSums(st$mat[1:2, ]), st$c_s, st$c_o)
+  expect_true(all(is.na(dry)))
+
+  mixed <- metrics_from_suffstats(colSums(st$mat[2:3, ]), st$c_s, st$c_o)
+  expect_equal(mixed, cv_four_metrics(sim[wy > 1], obs[wy > 1]), tolerance = 1e-12)
+
+  # Positive flows, however small, must not trigger the dry-period guard.
+  low <- precompute_wy_suffstats(2:4 * 1e-15, 1:3 * 1e-15, rep(1, 3), 1)
+  expect_true(all(is.finite(metrics_from_suffstats(low$mat[1, ], low$c_s, low$c_o))))
 })
 
 test_that("cv-plots.R skips incomplete 2nd POR dir (por_results_dir[j] regression) and handles Windows drive colons", {
