@@ -5,7 +5,7 @@
 > **Maintenance and Archival Status:** This repository is being prepared for an archival, maintenance-free state. The scripts remain functional as a standalone reference implementation of the NWRFC autocalibration workflow, while ongoing model and calibration development is moving into the R and Python model packages in [NOAA-NWRFC/nwsrfs-hydro-models](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models):
 >
 > - **R (`nwsrfsr`):** [CRAN](https://cran.r-project.org/web/packages/nwsrfsr/index.html) | [GitHub source](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfsr) | [Documentation](https://noaa-nwrfc.github.io/nwsrfs-hydro-models/r/)
-> - **Python (`nwsrfspy`):** [GitHub source](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfspy)
+> - **Python (`nwsrfspy`):** [PyPI](https://pypi.org/project/nwsrfspy/) | [GitHub source](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfspy) | [Documentation](https://noaa-nwrfc.github.io/nwsrfs-hydro-models/python/)
 >
 > See [ARCHIVAL_NOTES.md](ARCHIVAL_NOTES.md) for a detailed record of the dependency reduction, bug fixes, optimizations, and validation performed for the archival release.
 
