@@ -323,7 +323,13 @@ run_calibration <- function() {
   utils::write.csv(f_trace, file = file.path(output_path, "objfun_trace.csv"), row.names = FALSE, quote = FALSE)
   utils::write.csv(p_trace, file = file.path(output_path, "pars_trace.csv"), row.names = FALSE, quote = FALSE)
 
-  optimal_gof <- gof(optimal_sim_daily$sim_flow_cfs, optimal_sim_daily$flow_cfs)
+  daily_pairs <- daily_diagnostic_pairs(optimal_sim_daily)
+  daily_stats <- if (nrow(daily_pairs) >= 2L) {
+    utils::capture.output(print(gof(daily_pairs$sim_flow_cfs, daily_pairs$flow_cfs)))
+  } else {
+    sprintf("Daily statistics unavailable: %d paired post-warmup calibration observations (2 required).",
+            nrow(daily_pairs))
+  }
   end <- (proc.time() - ptm)["elapsed"]
   hr <- floor(end / 3600)
   min <- floor((end - hr * 3600) / 60)
@@ -343,7 +349,7 @@ run_calibration <- function() {
     on.exit(sink(), add = TRUE)
     cat("Objective Function Score:", as.character(round(utils::tail(f_trace$obj_fun, n = 1L), 3)))
     cat("\n\n--STATISTICS--\n")
-    print(optimal_gof)
+    cat(daily_stats, sep = "\n")
     cat("\n--OPTIMAL PARAMETERS--\n")
     print(opt_table_sorted, row.names = FALSE)
   })
@@ -374,7 +380,7 @@ run_calibration <- function() {
   ##############################################################################
 
   print(opt_table, row.names = FALSE)
-  print(optimal_gof)
+  cat(daily_stats, sep = "\n")
   cat(sprintf("Run took %d hr %d min %d sec\n", as.integer(hr), as.integer(min), as.integer(sec)))
 }
 

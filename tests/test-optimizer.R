@@ -535,3 +535,44 @@ test_that("EDDS rejects a nonfinite initial score before searching", {
   expect_error(ep_dds(function(p) c(obj_fun = -Inf), bounds, t_iter = 2L,
                       n_cores = 1L, seed = 12L, r_dir = R_DIR), "single finite numeric")
 })
+
+test_that("instantaneous-only CV runs publish with zero, one, or two usable daily pairs", {
+  tmp <- tempfile("instant_only_")
+  on.exit(unlink(tmp, recursive = TRUE, force = TRUE), add = TRUE)
+  basin <- copy_basin_inputs(REPO_ROOT, "1zone", "FSSO3", tmp)
+  daily_file <- file.path(basin, "flow_daily_FSSO3.csv")
+  daily <- read_csv_df(daily_file)
+  observed <- daily$flow_cfs
+  # Fold 2 holds out 1989-10 through 1999-09. Retain daily observations in
+  # warmup and validation to check that neither counts toward diagnostics.
+  eligible <- head(which(daily$year == 1985L & is.finite(observed)), 3L)
+  expect_identical(length(eligible), 3L)
+  daily$flow_cfs[!(daily$year %in% c(1979L, 1995L))] <- NA_real_
+  daily$flow_cfs[eligible[3L]] <- Inf
+  required <- c("objfun_code.R", "pars_optimal.csv", "objfun_trace.csv", "pars_trace.csv",
+                "run_summary.txt", "run_settings.txt", "plots/objfun_trace.pdf",
+                "plots/trajectories_best.pdf")
+  cmd <- c(file.path(REPO_ROOT, "run-controller.R"), "--dir", tmp, "--basin", "FSSO3",
+           "--cvfold", "2", "--objfun", "NULL_kge", "--iterations", "2", "--num_cores", "1", "--seed", "42")
+  for (n in 0:2) {
+    idx <- eligible[seq_len(n)]
+    daily$flow_cfs[idx] <- observed[idx]
+    write_csv_df(daily, daily_file)
+    res <- run_rscript(cmd)
+    expect_identical(res$status, 0L, paste(tail(res$output, 15L), collapse = "\n"))
+    out <- file.path(basin, sprintf("results_cv_2_%02d", n + 1L))
+    expect_true(all(file.size(file.path(out, required)) > 0))
+    summary <- readLines(file.path(out, "run_summary.txt"))
+    score <- as.numeric(sub("^Objective Function Score: *", "", grep("^Objective Function Score:", summary, value = TRUE)))
+    expect_true(length(score) == 1L && is.finite(score))
+    progress <- grep("^iter:", res$output, value = TRUE)
+    expect_true(length(progress) > 0L && all(grepl("Fbest:", progress, fixed = TRUE)))
+    if (n < 2L) {
+      expect_true(any(grepl(paste("Daily statistics unavailable:", n, "paired"), summary, fixed = TRUE)))
+      expect_false(any(grepl("Pbias:|R2:|NSE:|KGE:", progress)))
+    } else {
+      expect_true(any(grepl("^KGE +", summary)))
+      expect_true(all(grepl("Pbias:.*R2:.*NSE:.*KGE:", progress)))
+    }
+  }
+})

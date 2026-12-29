@@ -50,6 +50,12 @@ update_cu_params <- function(pars, zone1_name, cu_zones) {
   pars
 }
 
+# Daily diagnostics use finite pairs from the already masked, post-warmup simulation.
+daily_diagnostic_pairs <- function(daily) {
+  keep <- is.finite(daily$sim_flow_cfs) & is.finite(daily$flow_cfs)
+  daily[keep, c("sim_flow_cfs", "flow_cfs"), drop = FALSE]
+}
+
 #' Convert 6-hour instantaneous flow to 6-hour period average (and optionally daily mean).
 inst_to_ave <- function(forcing, sim_flow_cfs, agg_to_daily = FALSE) {
   f1 <- forcing[[1L]]
@@ -662,34 +668,32 @@ ep_dds <- function(fn, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
   message("===============================================================================================")
   message("                                     Running optimization")
   message("===============================================================================================")
-  if (use_ctx) {
-    message("* Daily Flow Metrics Displayed")
-  }
+  can_report_daily <- use_ctx && sum(is.finite(ctx$results_daily_template$flow_cfs)) >= 2L
 
   log_progress <- function(iter_num, f_val, p_len, p_vec) {
-    if (use_ctx) {
-      # model_wrapper(..., return_flow = TRUE) already drops the 1-year daily warmup
-      sim <- eval_master(p_vec, return_flow = TRUE)
-      nse_best <- NSE(sim$sim_flow_cfs, sim$flow_cfs)
-      pbias_best <- pbias(sim$sim_flow_cfs, sim$flow_cfs)
-      r2_best <- rPearson(sim$sim_flow_cfs, sim$flow_cfs)^2
-      kge_best <- KGE(sim$sim_flow_cfs, sim$flow_cfs)
-      message(
-        "iter:", format(iter_num, width = nchar(t_iter) + 1L, justify = "right"),
-        "  Fbest:", format(round(f_val, ifelse(f_val <= -100, 2, 3)), width = 9L, nsmall = 3L, justify = "right"),
-        "  Piter_Len:", format(as.integer(p_len), width = 6L, justify = "right"),
-        "  Pbias:", format(round(pbias_best, 2), width = 8L, nsmall = 2L, justify = "right"), "%",
-        "  R2:", format(round(r2_best, 2), width = 6L, nsmall = 2L, justify = "right"),
-        "  NSE:", format(round(nse_best, 2), width = 6L, nsmall = 2L, justify = "right"),
-        "  KGE:", format(round(kge_best, 2), width = 6L, nsmall = 2L, justify = "right")
-      )
-    } else {
-      message(
-        "iter:", format(iter_num, width = nchar(t_iter) + 1L, justify = "right"),
-        "  Fbest:", format(round(f_val, ifelse(f_val <= -100, 2, 3)), width = 9L, nsmall = 3L, justify = "right"),
-        "  Piter_Len:", format(as.integer(p_len), width = 6L, justify = "right")
-      )
+    progress <- paste0(
+      "iter:", format(iter_num, width = nchar(t_iter) + 1L, justify = "right"),
+      "  Fbest:", format(round(f_val, ifelse(f_val <= -100, 2, 3)), width = 9L, nsmall = 3L, justify = "right"),
+      "  Piter_Len:", format(as.integer(p_len), width = 6L, justify = "right")
+    )
+    if (can_report_daily) {
+      sim <- daily_diagnostic_pairs(eval_master(p_vec, return_flow = TRUE))
+      if (nrow(sim) >= 2L) {
+        if (iter_num == 0L) message("* Daily Flow Metrics Displayed")
+        nse_best <- NSE(sim$sim_flow_cfs, sim$flow_cfs)
+        pbias_best <- pbias(sim$sim_flow_cfs, sim$flow_cfs)
+        r2_best <- rPearson(sim$sim_flow_cfs, sim$flow_cfs)^2
+        kge_best <- KGE(sim$sim_flow_cfs, sim$flow_cfs)
+        progress <- paste0(
+          progress,
+          "  Pbias:", format(round(pbias_best, 2), width = 8L, nsmall = 2L, justify = "right"), "%",
+          "  R2:", format(round(r2_best, 2), width = 6L, nsmall = 2L, justify = "right"),
+          "  NSE:", format(round(nse_best, 2), width = 6L, nsmall = 2L, justify = "right"),
+          "  KGE:", format(round(kge_best, 2), width = 6L, nsmall = 2L, justify = "right")
+        )
+      }
     }
+    message(progress)
   }
 
   log_progress(0L, f_best[1L], 1L, p_best)
