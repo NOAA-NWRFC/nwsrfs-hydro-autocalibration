@@ -35,6 +35,7 @@ The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to 
 
 ### Correctness, Edge-Case, and Windows Fixes
 
+- **CV scoring warmup.** Run ranking, CV metrics, and bootstrap inputs use timestamps from the basin’s postprocessed period-of-record simulation. Daily scoring starts on simulation day 366 and six-hour scoring starts at step 1,461. The observed high-flow threshold uses the same eligible timestamps.
 - **POR validation loop index ([cv-plots.R](cv-plots.R)):** Fixed `por_results_dir[i]` (stale index from the CV loop) to validate each POR directory independently.
 - **Staged calibration output ([run-controller.R](run-controller.R), [R/cli.R](R/cli.R)):** Ordinary and overwrite runs stage files inside the basin and check for missing or empty outputs before publication. Overwrite moves the old run to a backup until the replacement succeeds. If rollback fails, the error identifies the retained backup.
 - **Objective validation ([R/wrappers.R](R/wrappers.R)):** The preflight check uses the optimizer’s post-warmup observations with validation dates masked. The preflight, initial evaluation and final best score must each produce a single finite numeric value. DDS skips nonfinite candidate scores and continues from the current best parameters.

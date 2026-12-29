@@ -5,6 +5,30 @@ cat("\n=== test-cv-plots.R ===\n")
 
 source(file.path(R_DIR, "cv_metrics.R"))
 
+test_that("CV scores use simulation day 366 and six-hour step 1461 across fold boundaries", {
+  dates <- as.Date("1978-04-15") + 0:399
+  daily <- data.frame(year = as.integer(format(dates, "%Y")), month = as.integer(format(dates, "%m")),
+                      day = as.integer(format(dates, "%d")), flow_cfs = seq_along(dates))
+  inst <- daily[rep(seq_len(nrow(daily)), each = 4L), ]
+  inst$hour <- rep(c(0L, 6L, 12L, 18L), nrow(daily))
+  # Start at 06:00. The daily and instantaneous boundaries differ by one step.
+  inst <- inst[-1L, ]
+  grid <- cv_scoring_grid(inst)
+  inst$flow_cfs <- seq_len(nrow(inst))
+  daily$flow_cfs[1:365] <- 1e8
+  inst$flow_cfs[1:1460] <- 1e8
+  daily$flow_cfs[370] <- NA_real_
+  inst$flow_cfs[1490] <- NA_real_
+  daily_obs <- daily[-(10:20), ]
+  inst_obs <- inst[-(20:60), ]
+  expect_identical(cv_after_warmup(daily[360:375, ], grid), daily[366:375, ])
+  expect_identical(cv_after_warmup(inst[1450:1470, ], grid, TRUE), inst[1461:1470, ])
+  expect_equal(cv_high_flow_threshold(daily_obs, grid, FALSE),
+               unname(quantile(daily$flow_cfs[366:400], 0.95, na.rm = TRUE)))
+  expect_equal(cv_high_flow_threshold(inst_obs, grid, TRUE),
+               unname(quantile(inst$flow_cfs[1461:nrow(inst)], 0.95, na.rm = TRUE)))
+})
+
 test_that("Centered sufficient-statistics bootstrap matches direct metric calculation to 1e-12", {
   # Build synthetic 20-year daily + Q95 series with realistic NAs
   set.seed(42L)
@@ -203,9 +227,18 @@ test_that("cv-plots.R preserves runs on non-finite POR/CV scores with --cleanup 
   expect_true(dir.exists(file.path(b_dir, "results_por_02")), "POR_02 preserved when all POR scores NaN")
   expect_true(dir.exists(file.path(b_dir, "results_cv_1_01")), "CV_1 preserved when POR scores NaN")
 
-  # Restore valid POR runs; make CV fold 1 month 8 constant => NaN CV fold score => skip cleanly without deleting
+  # A fold fully inside warmup has no validation score, even with valid POR scores.
   write_csv_df(full_daily, file.path(b_dir, "results_por_01", "optimal_daily.csv"))
   write_csv_df(full_daily, file.path(b_dir, "results_por_02", "optimal_daily.csv"))
+  write_csv_df(full_daily[1:365, ], file.path(b_dir, "results_cv_1_01", "validation_daily.csv"))
+  before <- list.dirs(b_dir, FALSE, FALSE)
+  warmup_only <- run_rscript(c(cvp, "--dir", tmp, "--basins", "TESTB", "--cleanup", "--num_cores", "1"))
+  expect_identical(warmup_only$status, 0L, paste(warmup_only$output, collapse = "\n"))
+  expect_true(any(grepl("CV fold 1 has no finite KGE score", warmup_only$output, fixed = TRUE)))
+  expect_identical(list.dirs(b_dir, FALSE, FALSE), before)
+  write_csv_df(full_daily[f1_mask, ], file.path(b_dir, "results_cv_1_01", "validation_daily.csv"))
+
+  # Make CV fold 1 month 8 constant => NaN CV fold score => skip cleanly without deleting
   cv1_const <- full_daily[!f1_mask, ]
   cv1_const$flow_cfs[cv1_const$month == 8L] <- 50
   write_csv_df(cv1_const, file.path(b_dir, "results_cv_1_01", "optimal_daily.csv"))
@@ -238,7 +271,7 @@ test_that("CV cleanup ranks by combined NKGE, then calibration NKGE, then direct
   on.exit(unlink(tmp, recursive = TRUE, force = TRUE), add = TRUE)
 
   # After warmup, the calibration and validation years have identical observations.
-  dates <- seq(as.Date("2000-01-01"), as.Date("2002-12-31"), by = "day")
+  dates <- seq(as.Date("2000-01-02"), as.Date("2002-12-31"), by = "day")
   daily <- data.frame(year = as.integer(format(dates, "%Y")),
                       month = as.integer(format(dates, "%m")),
                       day = as.integer(format(dates, "%d")))
@@ -253,7 +286,9 @@ test_that("CV cleanup ranks by combined NKGE, then calibration NKGE, then direct
     cal <- if (is.null(val_bias)) daily else daily[daily$year < 2002L, ]
     cal$sim_flow_cfs <- cal$flow_cfs + cal_bias * ave(cal$flow_cfs, cal$year, cal$month)
     write_csv_df(cal, file.path(path, "optimal_daily.csv"))
-    file.create(file.path(path, "optimal_6hr_inst.csv"))
+    inst <- cal[rep(seq_len(nrow(cal)), each = 4L), ]
+    inst$hour <- rep(c(0L, 6L, 12L, 18L), nrow(cal))
+    write_csv_df(inst, file.path(path, "optimal_6hr_inst.csv"))
     if (!is.null(val_bias)) {
       val <- daily[daily$year == 2002L, ]
       val$sim_flow_cfs <- val$flow_cfs + val_bias * ave(val$flow_cfs, val$month)
@@ -264,19 +299,19 @@ test_that("CV cleanup ranks by combined NKGE, then calibration NKGE, then direct
 
   make_run("results_por_01", 0)
   make_run("results_por_02", 0)
-  make_run("results_cv_2_01", 0, 3) # perfect calibration, lower combined score
-  make_run("results_cv_2_02", 1, 0) # tied total, worse calibration
-  make_run("results_cv_2_03", 0, 1) # first among the best calibrations
-  make_run("results_cv_2_04", 0, 1)
+  make_run("results_cv_1_01", 0, 3) # perfect calibration, lower combined score
+  make_run("results_cv_1_02", 1, 0) # tied total, worse calibration
+  make_run("results_cv_1_03", 0, 1) # first among the best calibrations
+  make_run("results_cv_1_04", 0, 1)
 
   cmd <- c(file.path(REPO_ROOT, "cv-plots.R"), "--dir", tmp, "--basins", "TESTB",
            "--num_cores", "1", "--n_boot", "10", "--seed", "42")
   preview <- run_rscript(cmd)
   expect_identical(preview$status, 0L, paste(preview$output, collapse = "\n"))
-  expect_true(any(grepl("CV best runs: +results_cv_2_03", preview$output)))
+  expect_true(any(grepl("CV best runs: +results_cv_1_03", preview$output)))
   expect_identical(length(list.dirs(b_dir, FALSE, FALSE)), 6L)
 
   cleaned <- run_rscript(c(cmd, "--cleanup"))
   expect_identical(cleaned$status, 0L, paste(cleaned$output, collapse = "\n"))
-  expect_identical(list.dirs(b_dir, FALSE, FALSE), c("results_cv_2_03", "results_por_01"))
+  expect_identical(list.dirs(b_dir, FALSE, FALSE), c("results_cv_1_03", "results_por_01"))
 })

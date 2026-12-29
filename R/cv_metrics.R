@@ -8,6 +8,27 @@
 # Precompute additive statistics for paired observations by water year and
 # water year x month. Each bootstrap draw then needs only column sums.
 
+#' Eligible timestamps on the full POR simulation grid, before splitting into folds.
+cv_scoring_grid <- function(por_inst) {
+  days <- sort(unique(make_date_key(por_inst)))
+  steps <- sort(unique(make_date_key(por_inst, c("year", "month", "day", "hour"))))
+  list(daily = days[-seq_len(365L)], inst = steps[-seq_len(365L * 4L)])
+}
+
+cv_after_warmup <- function(df, grid, instantaneous = FALSE) {
+  if (instantaneous) {
+    keep <- make_date_key(df, c("year", "month", "day", "hour")) %in% grid$inst
+  } else {
+    keep <- make_date_key(df) %in% grid$daily
+  }
+  df[keep, , drop = FALSE]
+}
+
+cv_high_flow_threshold <- function(observed, grid, instantaneous) {
+  eligible <- cv_after_warmup(observed, grid, instantaneous)
+  stats::quantile(eligible$flow_cfs, 0.95, na.rm = TRUE, names = FALSE)
+}
+
 #' Compute the four normalized CV metrics (nnse, npbias, nkge, R2) directly from vectors.
 cv_four_metrics <- function(sim, obs) {
   nse <- NSE(sim, obs)
