@@ -175,7 +175,7 @@ Rscript run-controller.R --dir runs/1zone --objfun kge_NULL --basin FSSO3 --seed
 
 - One basin is calibrated per invocation. Multiple basins can run concurrently by passing `--num_cores <#>` to each process.
 - Repeated runs write to sequentially numbered output directories (`results_por_01`, `results_por_02`, ...).
-- `--overwrite` (or `-ov`) overwrites the first existing results directory (`_01`) instead of incrementing.
+- `--overwrite` (or `-ov`) replaces only `_01` for the selected POR or CV fold. The controller backs up the previous directory immediately before replacement and restores it if the final rename fails. A forced shutdown can leave hidden `.tmp_results_*` or `.backup_results_*` directories. If `_01` is missing, inspect the matching backup and restore it before rerunning.
 - `--seed <int>` sets deterministic, independent L'Ecuyer-CMRG streams across the master and all worker processes (matching `--seed` and `--num_cores` replays the exact run across FORK and PSOCK). When omitted, a random integer seed is generated and logged in `run_settings.txt` so any run can be replayed afterward.
 - Standard calibration uses 5,000 iterations (2,500 with `--lite`). `--iterations` exists only for smoke testing and will not produce a converged calibration.
 - Increasing `--num_cores` explores more candidate trajectories per check-in rather than reducing wall time linearly.

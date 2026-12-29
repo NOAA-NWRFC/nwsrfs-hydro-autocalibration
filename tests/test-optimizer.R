@@ -407,3 +407,131 @@ test_that("run-controller.R --overwrite preserves existing results when input va
   expect_false(dir.exists(file.path(basin_dir, "results_por_02")),
                "No empty results_por_02 directory created on input failure")
 })
+
+test_that("Objective scores must be finite numeric scalars", {
+  for (bad in list(NULL, numeric(), c(1, 2), TRUE, "1", matrix(1), NA_real_, NaN, Inf, -Inf)) {
+    expect_error(validate_objective_score(bad), "single finite numeric")
+  }
+  expect_identical(validate_objective_score(c(score = -1.5)), -1.5)
+})
+
+test_that("Publication rolls back a failed rename and never replaces an ordinary run", {
+  tmp <- tempfile("publish_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  target <- file.path(tmp, "results_por_01")
+  dir.create(target)
+  marker <- file.path(target, "original")
+  writeLines("keep", marker)
+  stage <- file.path(tmp, ".tmp_missing")
+  # A missing stage forces the second rename to fail after the backup succeeds.
+  expect_error(suppressWarnings(publish_results(stage, target, TRUE)), "Cannot publish")
+  expect_identical(readLines(marker), "keep")
+  expect_identical(list.files(tmp, all.files = TRUE, no.. = TRUE), basename(target))
+  dir.create(stage)
+  expect_error(publish_results(stage, target, FALSE), "already exists")
+  expect_identical(readLines(marker), "keep")
+})
+
+test_that("Non-finite CV objective preserves SFLN2 fold 4 before worker startup", {
+  tmp <- tempfile("cv_overwrite_")
+  basin <- copy_basin_inputs(REPO_ROOT, "2zone", "SFLN2", tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  old <- file.path(basin, "results_cv_4_01")
+  dir.create(old)
+  marker <- file.path(old, "run_settings.txt")
+  writeLines("keep", marker)
+  res <- run_rscript(c(file.path(REPO_ROOT, "run-controller.R"), "--dir", tmp,
+                       "--basin", "SFLN2", "--cvfold", "4", "--objfun", "kge_npbias2000q",
+                       "--overwrite", "--iterations", "2", "--num_cores", "1"))
+  expect_true(res$status != 0L)
+  expect_true(any(grepl("single finite numeric", res$output)), paste(res$output, collapse = "\n"))
+  expect_identical(readLines(marker), "keep")
+  expect_identical(list.dirs(basin, FALSE, FALSE), basename(old))
+})
+
+test_that("Failed staged runs leave no partial results and successful overwrite replaces only _01", {
+  tmp <- tempfile("stage_")
+  basin <- copy_basin_inputs(REPO_ROOT, "1zone", "FSSO3", tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  cmd <- c(file.path(REPO_ROOT, "run-controller.R"), "--dir", tmp, "--basin", "FSSO3",
+           "--objfun", "kge_NULL", "--iterations", "2", "--num_cores", "1", "--seed", "42")
+  targets <- file.path(basin, c("results_por_01", "results_por_02"))
+  for (d in targets) {
+    dir.create(d)
+    writeLines("keep", file.path(d, "original"))
+  }
+  limits <- file.path(basin, "pars_limits.csv")
+  valid <- readLines(limits, warn = FALSE)
+  bad <- read_csv_df(limits)
+  bad$upper[1] <- bad$lower[1] - 1
+  write_csv_df(bad, limits)
+  for (args in list(cmd, c(cmd, "--overwrite"))) {
+    res <- run_rscript(args)
+    expect_true(res$status != 0L && any(grepl("max < min", res$output)), paste(res$output, collapse = "\n"))
+    expect_identical(list.dirs(basin, FALSE, FALSE), basename(targets))
+    expect_true(all(file.exists(file.path(targets, "original"))))
+  }
+  writeLines(valid, limits)
+  res <- run_rscript(c(cmd, "--overwrite"))
+  expect_identical(res$status, 0L, paste(res$output, collapse = "\n"))
+  expect_identical(list.dirs(basin, FALSE, FALSE), basename(targets))
+  expect_false(file.exists(file.path(targets[1], "original")))
+  expect_true(file.size(file.path(targets[1], "run_settings.txt")) > 0)
+  expect_identical(readLines(file.path(targets[2], "original")), "keep")
+})
+
+test_that("An empty plot after optimization blocks publication in both modes", {
+  tmp <- tempfile("incomplete_output_")
+  basin <- copy_basin_inputs(REPO_ROOT, "1zone", "FSSO3", tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  target <- file.path(basin, "results_por_01")
+  dir.create(target)
+  marker <- file.path(target, "run_settings.txt")
+  writeLines("keep", marker)
+
+  # Simulate a graphics device producing an empty file in an isolated script copy.
+  stopifnot(file.copy(file.path(REPO_ROOT, "run-controller.R"), tmp),
+            file.copy(R_DIR, tmp, recursive = TRUE))
+  cat("\nplot_objfun_trace <- function(x, path) file.create(path)\n",
+      file = file.path(tmp, "R", "plots.R"), append = TRUE)
+  cmd <- c(file.path(tmp, "run-controller.R"), "--dir", tmp, "--basin", "FSSO3",
+           "--objfun", "kge_NULL", "--iterations", "2", "--num_cores", "1", "--seed", "42")
+  for (args in list(cmd, c(cmd, "--overwrite"))) {
+    res <- run_rscript(args)
+    expect_true(res$status != 0L && any(grepl("Missing or empty.*objfun_trace.pdf", res$output)),
+                paste(res$output, collapse = "\n"))
+    expect_identical(readLines(marker), "keep")
+    expect_identical(list.dirs(basin, FALSE, FALSE), basename(target))
+  }
+})
+
+test_that("DDS retains the incumbent through nonfinite model scores and accepts a later improvement", {
+  d <- load_basin_data("1zone", "FSSO3")
+  p <- (d$lower + d$upper) / 2
+  ctx <- prepare_model_context(names(p), 6L, d$default_pars, d$obs_daily, d$obs_inst,
+                               d$forcing_raw, d$upflow, "kge_NULL", d$n_zones, d$cu_zones)
+  ctx$obj_fun_fn <- local({
+    scores <- list(NA, NA_real_, NaN, Inf, -Inf, -2)
+    i <- 0L
+    function(daily, inst) {
+      i <<- i + 1L
+      scores[[i]]
+    }
+  })
+  bounds <- data.frame(name = names(p), min = d$lower, max = d$upper)
+  set.seed(123L)
+  out <- dds(model_wrapper, bounds, c(obj_fun = -1), p, t_iter = 6L, p_iter = 6L, ctx = ctx)
+  expect_identical(out$f_trace, c(rep(-1, 5), -2))
+  expect_equal(out$p_trace[1:5, ], matrix(p, 5, length(p), byrow = TRUE), tolerance = 0)
+  expect_identical(out$f_best, c(obj_fun = -2))
+  expect_true(any(out$p_best != p))
+  ctx$obj_fun_fn <- function(daily, inst) c(1, 2)
+  expect_error(model_wrapper(p, ctx = ctx), "single numeric")
+})
+
+test_that("EDDS rejects a nonfinite initial score before searching", {
+  bounds <- data.frame(name = "x", min = 0, max = 1)
+  expect_error(ep_dds(function(p) c(obj_fun = -Inf), bounds, t_iter = 2L,
+                      n_cores = 1L, seed = 12L, r_dir = R_DIR), "single finite numeric")
+})

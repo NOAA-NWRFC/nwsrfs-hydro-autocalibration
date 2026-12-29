@@ -295,6 +295,18 @@ prepare_model_context <- function(p_names, dt_hours, default_pars, obs_daily, ob
   )
 }
 
+validate_objective_score <- function(score, require_finite = TRUE) {
+  # A custom objective may return bare NA (logical) for an invalid candidate.
+  if (!require_finite && is.logical(score) && length(score) == 1L && is.na(score)) {
+    storage.mode(score) <- "double"
+  }
+  if (!is.numeric(score) || length(score) != 1L || !is.null(dim(score)) ||
+      (require_finite && !is.finite(score))) {
+    stop("Objective function must return a single ", if (require_finite) "finite ", "numeric value.", call. = FALSE)
+  }
+  unname(score)
+}
+
 #' Evaluate the NWSRFS model chain for candidate parameter vector `p`.
 #'
 #' When `ctx` (from `prepare_model_context()`) is provided, uses precomputed
@@ -444,7 +456,7 @@ model_wrapper <- function(p, p_names = NULL, dt_hours = 6, default_pars = NULL,
   }
   obj <- obj_fun_fn(results_daily, results_inst)
 
-  c(obj_fun = obj)
+  c(obj_fun = validate_objective_score(obj, require_finite = FALSE))
 }
 
 #' Run EDDS optimization for a basin.
@@ -472,6 +484,18 @@ run_controller_edds <- function(lower, upper, basin, dt_hours, default_pars,
     n_zones = n_zones,
     cu_zones = cu_zones,
     obj_funs_env = obj_funs_env
+  )
+
+  # Probe the same masked, post-warmup records used by model_wrapper().
+  test_daily <- ctx$results_daily_template
+  test_inst <- ctx$results_inst_template
+  test_daily$sim_flow_cfs <- test_daily$flow_cfs + 1
+  if (!is.null(test_inst)) test_inst$sim_flow_cfs <- test_inst$flow_cfs + 1
+  tryCatch(
+    validate_objective_score(ctx$obj_fun_fn(test_daily, test_inst)),
+    error = function(e) {
+      stop("Objective Function had the following error, exiting: ", conditionMessage(e), call. = FALSE)
+    }
   )
 
   ep_dds(
@@ -624,9 +648,7 @@ ep_dds <- function(fn, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
   }
 
   f_best <- eval_master(p_best)
-  if (any(is.na(f_best))) {
-    stop("'fn' returns NA for initial parameter set", call. = FALSE)
-  }
+  validate_objective_score(f_best)
   if (is.null(names(f_best)) || any(names(f_best) == "")) {
     stop("'fn' must return a named vector", call. = FALSE)
   }
@@ -816,7 +838,7 @@ dds <- function(fn, p_bounds, f_best, p_best, c_iter = 0L,
 
     # Greedy acceptance
     f_cand <- fn(p_cand, ...)
-    if (!is.na(f_cand[1L]) && f_cand[1L] <= f_best[1L]) {
+    if (is.finite(f_cand[1L]) && f_cand[1L] <= f_best[1L]) {
       f_best <- f_cand
       p_best <- p_cand
     }

@@ -230,26 +230,6 @@ if (!grepl("^NULL_", obj_fun)) {
   }
 }
 
-# Test objective function before starting workers
-tryCatch(
-  {
-    obj_fun_fn <- obj_funs[[paste0(obj_fun, "_obj")]]
-    test_daily <- obs_daily
-    test_daily$sim_flow_cfs <- test_daily$flow_cfs + 1
-    test_inst <- if (logic_inst) {
-      ti <- obs_inst
-      ti$sim_flow_cfs <- ti$flow_cfs + 1
-      ti
-    } else {
-      NULL
-    }
-    obj_fun_fn(test_daily, test_inst)
-  },
-  error = function(e) {
-    stop(paste("Objective Function had the following error, exiting:", conditionMessage(e)), call. = FALSE)
-  }
-)
-
 ##########################################################################
 #################### Directory Setup
 ##########################################################################
@@ -270,117 +250,132 @@ while (!nzchar(results_dir)) {
   if (!(potential_dir %in% results_dirs) || overwrite) results_dir <- potential_dir
 }
 
-output_path <- file.path(basin_dir, results_dir)
-if (overwrite && dir.exists(output_path)) {
-  unlink(output_path, recursive = TRUE, force = TRUE)
-}
+target_path <- file.path(basin_dir, results_dir)
 
-plot_path <- file.path(output_path, plot_dir)
-dir.create(output_path, showWarnings = FALSE, recursive = TRUE)
-dir.create(plot_path, showWarnings = FALSE, recursive = TRUE)
+run_calibration <- function() {
+  output_path <- tempfile(paste0(".tmp_", results_dir, "_"), basin_dir)
+  if (!dir.create(output_path)) stop("Cannot create staging directory: ", output_path)
+  on.exit(unlink(output_path, recursive = TRUE, expand = FALSE), add = TRUE)
+  plot_path <- file.path(output_path, plot_dir)
+  if (!dir.create(plot_path)) stop("Cannot create plot directory: ", plot_path)
+  cat("Outputting results to:", target_path, "\n")
 
-cat("Outputting results to:", output_path, "\n")
+  # Export chosen objective function source
+  dput(obj_funs[[paste0(obj_fun, "_obj")]], file = file.path(output_path, "objfun_code.R"))
 
-# Export chosen objective function source
-dput(obj_funs[[paste0(obj_fun, "_obj")]], file = file.path(output_path, "objfun_code.R"))
+  ########################################################################
+  #################### Optimization
+  ########################################################################
 
-########################################################################
-#################### Optimization
-########################################################################
+  ptm <- proc.time()
 
-ptm <- proc.time()
+  out <- run_controller_edds(
+    lower = lower, upper = upper, basin = basin, dt_hours = dt_hours,
+    default_pars = default_pars, obs_daily = obs_daily, obs_inst = obs_inst,
+    forcing = forcing_raw, upflow = upflow, obj_fun = obj_fun,
+    n_zones = n_zones, cu_zones = cu_zones, n_cores = n_cores,
+    lite = lite, t_iter = t_iter, seed = seed,
+    r_dir = R_DIR, obj_funs_env = obj_funs
+  )
 
-out <- run_controller_edds(
-  lower = lower, upper = upper, basin = basin, dt_hours = dt_hours,
-  default_pars = default_pars, obs_daily = obs_daily, obs_inst = obs_inst,
-  forcing = forcing_raw, upflow = upflow, obj_fun = obj_fun,
-  n_zones = n_zones, cu_zones = cu_zones, n_cores = n_cores,
-  lite = lite, t_iter = t_iter, seed = seed,
-  r_dir = R_DIR, obj_funs_env = obj_funs
-)
+  validate_objective_score(out$f_best)
+  p_optimal <- out$p_best
+  f_trace <- out$f_trace
+  p_trace <- out$p_trace
 
-p_optimal <- out$p_best
-f_trace <- out$f_trace
-p_trace <- out$p_trace
-
-# Verify workers had distinct RNG streams within every outer check-in
-for (iter_lbl in names(out$seeds)) {
-  iter_seeds <- vapply(out$seeds[[iter_lbl]], function(s) paste(s, collapse = ","), character(1L))
-  if (length(unique(iter_seeds)) != length(iter_seeds)) {
-    stop("Parallel workers shared an RNG stream at iteration ", iter_lbl, ", exiting", call. = FALSE)
+  # Verify workers had distinct RNG streams within every outer check-in
+  for (iter_lbl in names(out$seeds)) {
+    iter_seeds <- vapply(out$seeds[[iter_lbl]], function(s) paste(s, collapse = ","), character(1L))
+    if (length(unique(iter_seeds)) != length(iter_seeds)) {
+      stop("Parallel workers shared an RNG stream at iteration ", iter_lbl, ", exiting", call. = FALSE)
+    }
   }
-}
 
-#############################################################################
-#################### Create Output Plots
-#############################################################################
+  #############################################################################
+  #################### Create Output Plots
+  #############################################################################
 
-f_trace$iter <- seq_len(nrow(f_trace))
-plot_objfun_trace(f_trace, file.path(plot_path, "objfun_trace.pdf"))
-plot_param_trajectories(p_trace, file.path(plot_path, "trajectories_best.pdf"))
+  f_trace$iter <- seq_len(nrow(f_trace))
+  plot_objfun_trace(f_trace, file.path(plot_path, "objfun_trace.pdf"))
+  plot_param_trajectories(p_trace, file.path(plot_path, "trajectories_best.pdf"))
 
-##########################################################################
-#################### Write Output Files
-##########################################################################
+  ##########################################################################
+  #################### Write Output Files
+  ##########################################################################
 
-optimal_pars <- update_params(p_optimal, names(lower), default_pars)
-if (cu) {
-  zone1_name <- names(forcing_raw)[1L]
-  optimal_pars <- update_cu_params(optimal_pars, zone1_name, cu_zones)
-}
-optimal_pars <- optimal_pars[order(optimal_pars$zone, optimal_pars$name), , drop = FALSE]
-rownames(optimal_pars) <- NULL
+  optimal_pars <- update_params(p_optimal, names(lower), default_pars)
+  if (cu) {
+    zone1_name <- names(forcing_raw)[1L]
+    optimal_pars <- update_cu_params(optimal_pars, zone1_name, cu_zones)
+  }
+  optimal_pars <- optimal_pars[order(optimal_pars$zone, optimal_pars$name), , drop = FALSE]
+  rownames(optimal_pars) <- NULL
 
-optimal_sim_daily <- model_wrapper(
-  p = p_optimal, p_names = names(lower), dt_hours = dt_hours,
-  default_pars = optimal_pars, obs_daily = obs_daily, obs_inst = obs_inst,
-  forcing_raw = forcing_raw, upflow = upflow, obj_fun = obj_fun,
-  n_zones = n_zones, cu_zones = cu_zones, return_flow = TRUE,
-  obj_funs_env = obj_funs
-)
+  optimal_sim_daily <- model_wrapper(
+    p = p_optimal, p_names = names(lower), dt_hours = dt_hours,
+    default_pars = optimal_pars, obs_daily = obs_daily, obs_inst = obs_inst,
+    forcing_raw = forcing_raw, upflow = upflow, obj_fun = obj_fun,
+    n_zones = n_zones, cu_zones = cu_zones, return_flow = TRUE,
+    obj_funs_env = obj_funs
+  )
 
-utils::write.csv(optimal_pars, file = file.path(output_path, "pars_optimal.csv"), row.names = FALSE, quote = FALSE)
-utils::write.csv(f_trace, file = file.path(output_path, "objfun_trace.csv"), row.names = FALSE, quote = FALSE)
-utils::write.csv(p_trace, file = file.path(output_path, "pars_trace.csv"), row.names = FALSE, quote = FALSE)
+  utils::write.csv(optimal_pars, file = file.path(output_path, "pars_optimal.csv"), row.names = FALSE, quote = FALSE)
+  utils::write.csv(f_trace, file = file.path(output_path, "objfun_trace.csv"), row.names = FALSE, quote = FALSE)
+  utils::write.csv(p_trace, file = file.path(output_path, "pars_trace.csv"), row.names = FALSE, quote = FALSE)
 
-optimal_gof <- gof(optimal_sim_daily$sim_flow_cfs, optimal_sim_daily$flow_cfs)
-end <- (proc.time() - ptm)["elapsed"]
-hr <- floor(end / 3600)
-min <- floor((end - hr * 3600) / 60)
-sec <- round(end - hr * 3600 - min * 60)
-settings_message <- paste0(settings_message, "Run Time: ", round(end / 60, 1), "min\n")
+  optimal_gof <- gof(optimal_sim_daily$sim_flow_cfs, optimal_sim_daily$flow_cfs)
+  end <- (proc.time() - ptm)["elapsed"]
+  hr <- floor(end / 3600)
+  min <- floor((end - hr * 3600) / 60)
+  sec <- round(end - hr * 3600 - min * 60)
+  settings_message <- paste0(settings_message, "Run Time: ", round(end / 60, 1), "min\n")
 
-opt_table <- data.frame(
-  parameter = names(p_optimal),
-  value = unname(p_optimal),
-  stringsAsFactors = FALSE
-)
-opt_table_sorted <- opt_table[order(opt_table$parameter), , drop = FALSE]
+  opt_table <- data.frame(
+    parameter = names(p_optimal),
+    value = unname(p_optimal),
+    stringsAsFactors = FALSE
+  )
+  opt_table_sorted <- opt_table[order(opt_table$parameter), , drop = FALSE]
 
-# Write run_summary.txt safely (guaranteed sink close on error/Windows)
-local({
-  sink(file.path(output_path, "run_summary.txt"))
-  on.exit(sink(), add = TRUE)
-  cat("Objective Function Score:", as.character(round(utils::tail(f_trace$obj_fun, n = 1L), 3)))
-  cat("\n\n--STATISTICS--\n")
+  # Write run_summary.txt safely (guaranteed sink close on error/Windows)
+  local({
+    sink(file.path(output_path, "run_summary.txt"))
+    on.exit(sink(), add = TRUE)
+    cat("Objective Function Score:", as.character(round(utils::tail(f_trace$obj_fun, n = 1L), 3)))
+    cat("\n\n--STATISTICS--\n")
+    print(optimal_gof)
+    cat("\n--OPTIMAL PARAMETERS--\n")
+    print(opt_table_sorted, row.names = FALSE)
+  })
+
+  # Write run_settings.txt safely
+  cat(settings_message, file = file.path(output_path, "run_settings.txt"))
+  local({
+    sink(file.path(output_path, "run_settings.txt"), append = TRUE)
+    on.exit(sink(), add = TRUE)
+    cat("\n--PARAMETER LIMITS--\n")
+    print(as.matrix(limits[order(limits$zone, limits$name), , drop = FALSE]))
+  })
+
+  required <- c(
+    "objfun_code.R", "pars_optimal.csv", "objfun_trace.csv", "pars_trace.csv",
+    "run_summary.txt", "run_settings.txt",
+    file.path(plot_dir, c("objfun_trace.pdf", "trajectories_best.pdf"))
+  )
+  info <- file.info(file.path(output_path, required))
+  invalid <- is.na(info$size) | info$isdir | info$size == 0
+  if (any(invalid)) {
+    stop("Missing or empty calibration outputs: ", paste(required[invalid], collapse = ", "), call. = FALSE)
+  }
+  publish_results(output_path, target_path, overwrite)
+
+  ##############################################################################
+  #################### Final Screen Output
+  ##############################################################################
+
+  print(opt_table, row.names = FALSE)
   print(optimal_gof)
-  cat("\n--OPTIMAL PARAMETERS--\n")
-  print(opt_table_sorted, row.names = FALSE)
-})
+  cat(sprintf("Run took %d hr %d min %d sec\n", as.integer(hr), as.integer(min), as.integer(sec)))
+}
 
-# Write run_settings.txt safely
-cat(settings_message, file = file.path(output_path, "run_settings.txt"))
-local({
-  sink(file.path(output_path, "run_settings.txt"), append = TRUE)
-  on.exit(sink(), add = TRUE)
-  cat("\n--PARAMETER LIMITS--\n")
-  print(as.matrix(limits[order(limits$zone, limits$name), , drop = FALSE]))
-})
-
-##############################################################################
-#################### Final Screen Output
-##############################################################################
-
-print(opt_table, row.names = FALSE)
-print(optimal_gof)
-cat(sprintf("Run took %d hr %d min %d sec\n", as.integer(hr), as.integer(min), as.integer(sec)))
+run_calibration()
