@@ -16,6 +16,7 @@
 R_DIR <- file.path(.script_dir, "R")
 
 source(file.path(R_DIR, "cli.R"))
+source(file.path(R_DIR, "inputs.R"))
 source(file.path(R_DIR, "metrics.R"))
 source(file.path(R_DIR, "wrappers.R"))
 source(file.path(R_DIR, "plots.R"))
@@ -129,21 +130,16 @@ for (basin in basins) {
 
     zones <- sort(grep("-", as.character(unique(optimal_pars$zone)), fixed = TRUE, value = TRUE))
     n_zones <- length(zones)
-    if (n_zones > 0L) {
-      zone_labels <- zones
-    } else {
-      zone_labels <- NULL
-      zones <- paste0(basin, "-1")
-    }
-
     cu_zones <- sort(grep("-CU", zones, fixed = TRUE, value = TRUE))
     cu <- length(cu_zones) > 0L
 
-    # Forcing data
-    forcing_raw <- lapply(zones, function(z) {
-      read_csv_df(file.path(basin_dir, paste0("forcing_por_", z, ".csv")))
-    })
-    names(forcing_raw) <- zones
+    series <- read_basin_series(basin_dir, zones)
+    forcing_raw <- series$forcing
+    upflow <- series$upflow
+    upstream_lids <- names(upflow)
+    n_upstream <- length(upflow)
+    inst_grid <- series$grid
+    if (cv) validation <- read_cv_fold(basin_dir, cvfold, inst_grid)
 
     if (full_sim_for_partial_calb && n_zones > 0L) {
       forcing_raw_subset <- lapply(zones, function(z) {
@@ -165,13 +161,6 @@ for (basin in basins) {
       }
     }
 
-    if (n_zones == 0L) {
-      zones <- NULL
-    }
-
-    f1_df <- forcing_raw[[1L]]
-    inst_grid <- f1_df[, c("year", "month", "day", "hour"), drop = FALSE]
-
     # Daily streamflow observations
     obs_daily <- read_csv_df(file.path(basin_dir, paste0("flow_daily_", basin, ".csv")))
     if ("Source" %in% names(obs_daily)) {
@@ -191,22 +180,6 @@ for (basin in basins) {
       obs_inst <- merge_by_date(obs_inst, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
     } else {
       obs_inst <- NULL
-    }
-
-    # Upstream routed flow inputs (if present)
-    upflow_files <- sort(list.files(basin_dir, pattern = "^upflow_.*\\.csv$", full.names = TRUE))
-    n_upstream <- length(upflow_files)
-    upflow <- NULL
-    if (n_upstream > 0L) {
-      upstream_lids <- sub("\\.csv$", "", sub("^upflow_", "", basename(upflow_files)))
-      upflow <- vector("list", n_upstream)
-      names(upflow) <- upstream_lids
-      for (u in seq_len(n_upstream)) {
-        uf <- read_csv_df(upflow_files[u])
-        uf <- merge_by_date(uf, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
-        uf$flow_cfs <- fill_na_locf(uf$flow_cfs, max_fill = 4L)
-        upflow[[upstream_lids[u]]] <- uf
-      }
     }
 
     #########################################
@@ -240,7 +213,7 @@ for (basin in basins) {
         nwsrfsr::sac_snow_states(dt_hours, forcing, optimal_pars),
         stringsAsFactors = FALSE
       )
-      names(optimal_states_6hr) <- rename_indexed_cols(names(optimal_states_6hr), zone_labels)
+      names(optimal_states_6hr) <- rename_indexed_cols(names(optimal_states_6hr), zones)
 
       tci <- nwsrfsr::sac_snow(dt_hours, forcing, optimal_pars)
       if (n_zones > 1L) {
@@ -403,24 +376,12 @@ for (basin in basins) {
 
     # Split calibration and validation periods for CV runs
     if (cv) {
-      cv_candidates <- sort(list.files(
-        basin_dir,
-        pattern = paste0("^forcing_validation_cv_", cvfold, "_.*\\.csv$"),
-        full.names = TRUE
-      ))
-      if (length(cv_candidates) == 0L) {
-        stop("CV validation forcing file missing for fold ", cvfold, " in ", basin_dir, call. = FALSE)
-      }
-      forcing_valid_fold <- read_csv_df(cv_candidates[1L])
-      valid_inst_keys <- make_date_key(forcing_valid_fold, c("year", "month", "day", "hour"))
-      valid_day_keys <- unique(make_date_key(forcing_valid_fold, c("year", "month", "day")))
-
       split_by_day <- function(df) {
-        in_val <- make_date_key(df, c("year", "month", "day")) %in% valid_day_keys
+        in_val <- make_date_key(df) %in% validation$daily
         list(valid = df[in_val, , drop = FALSE], calb = df[!in_val, , drop = FALSE])
       }
       split_by_inst <- function(df) {
-        in_val <- make_date_key(df, c("year", "month", "day", "hour")) %in% valid_inst_keys
+        in_val <- make_date_key(df, c("year", "month", "day", "hour")) %in% validation$inst
         list(valid = df[in_val, , drop = FALSE], calb = df[!in_val, , drop = FALSE])
       }
 

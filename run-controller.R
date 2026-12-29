@@ -16,6 +16,7 @@
 R_DIR <- file.path(.script_dir, "R")
 
 source(file.path(R_DIR, "cli.R"))
+source(file.path(R_DIR, "inputs.R"))
 source(file.path(R_DIR, "cluster.R"))
 source(file.path(R_DIR, "metrics.R"))
 source(file.path(R_DIR, "wrappers.R"))
@@ -42,7 +43,7 @@ cli_spec <- list(
   list(name = "objfun", long = "--objfun", short = "-o", type = "character", default = "nselognse_NULL",
        help = "Objective function name"),
   list(name = "cvfold", long = "--cvfold", short = "-c", type = "integer", default = NA_integer_,
-       help = "CV fold to run (integer 1-4)"),
+       help = "CV fold to run (positive integer)"),
   list(name = "num_cores", long = "--num_cores", short = "-n", type = "character", default = "FULL",
        help = "Number of cores to allocate for run, FULL uses all available cores - 2"),
   list(name = "iterations", long = "--iterations", short = "-i", type = "integer", default = NA_integer_,
@@ -98,20 +99,6 @@ if (!grepl("_NULL$", obj_fun) && !logic_inst) {
 cv <- !(is.na(fold) || por)
 if (is.na(fold)) por <- TRUE
 
-# Resolve CV validation forcing file explicitly (avoid relying on loop variables)
-cv_forcing_file <- NULL
-if (cv) {
-  cv_candidates <- sort(list.files(
-    basin_dir,
-    pattern = paste0("^forcing_validation_cv_", fold, "_.*\\.csv$"),
-    full.names = TRUE
-  ))
-  if (length(cv_candidates) == 0L) {
-    stop("fold cv_", fold, " does not exist, exiting", call. = FALSE)
-  }
-  cv_forcing_file <- cv_candidates[1L]
-}
-
 settings_message <- paste0(
   "Basin: ", basin, "\n",
   "Input Directory: ", output_dir, "\n",
@@ -135,7 +122,6 @@ default_pars <- default_pars[order(default_pars$zone, default_pars$name), , drop
 rownames(default_pars) <- NULL
 zones <- sort(grep("-", as.character(unique(default_pars$zone)), fixed = TRUE, value = TRUE))
 n_zones <- length(zones)
-if (n_zones == 0L) zones <- paste0(basin, "-1")
 
 cu_zones <- sort(grep("-CU", zones, fixed = TRUE, value = TRUE))
 n_cu_zones <- length(cu_zones)
@@ -145,17 +131,13 @@ limits <- read_csv_df(file.path(basin_dir, "pars_limits.csv"))
 lower <- stats::setNames(limits$lower, limits$name)
 upper <- stats::setNames(limits$upper, limits$name)
 
-forcing_raw <- lapply(zones, function(z) {
-  read_csv_df(file.path(basin_dir, paste0("forcing_por_", z, ".csv")))
-})
-names(forcing_raw) <- zones
-
-# Canonical date grids from first forcing zone
-f1_df <- forcing_raw[[1L]]
-inst_grid <- f1_df[, c("year", "month", "day", "hour"), drop = FALSE]
-f1_day_keys <- make_date_key(f1_df, c("year", "month", "day"))
+series <- read_basin_series(basin_dir, zones)
+forcing_raw <- series$forcing
+upflow <- series$upflow
+inst_grid <- series$grid
+f1_day_keys <- make_date_key(inst_grid)
 first_day_idx <- match(unique(f1_day_keys), f1_day_keys)
-daily_grid <- f1_df[first_day_idx, c("year", "month", "day"), drop = FALSE]
+daily_grid <- inst_grid[first_day_idx, c("year", "month", "day"), drop = FALSE]
 rownames(daily_grid) <- NULL
 
 # Daily observed flow
@@ -172,38 +154,15 @@ if (logic_inst) {
   obs_inst <- NULL
 }
 
-# Upstream flow data to route down (if present)
-upflow_files <- sort(list.files(basin_dir, pattern = "^upflow_.*\\.csv$", full.names = TRUE))
-n_upstream <- length(upflow_files)
-upflow <- NULL
-if (n_upstream > 0L) {
-  upstream_lids <- sub("\\.csv$", "", sub("^upflow_", "", basename(upflow_files)))
-  upflow <- vector("list", n_upstream)
-  names(upflow) <- upstream_lids
-  for (u in seq_len(n_upstream)) {
-    uf <- read_csv_df(upflow_files[u])
-    uf <- merge_by_date(uf, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
-    uf$flow_cfs <- fill_na_locf(uf$flow_cfs, max_fill = 4L)
-    upflow[[upstream_lids[u]]] <- uf
-  }
-}
-
 # For cross-validation, mask observations inside the validation fold to NA
 if (cv) {
-  fold_df <- read_csv_df(cv_forcing_file)
+  validation <- read_cv_fold(basin_dir, fold, inst_grid)
   if (!is.null(obs_inst)) {
-    fold_inst_keys <- unique(make_date_key(fold_df, c("year", "month", "day", "hour")))
-    in_fold_inst <- make_date_key(obs_inst, c("year", "month", "day", "hour")) %in% fold_inst_keys
+    in_fold_inst <- make_date_key(obs_inst, c("year", "month", "day", "hour")) %in% validation$inst
     obs_inst$flow_cfs[in_fold_inst] <- NA_real_
   }
-  fold_daily_keys <- unique(make_date_key(fold_df, c("year", "month", "day")))
-  in_fold_daily <- make_date_key(obs_daily, c("year", "month", "day")) %in% fold_daily_keys
+  in_fold_daily <- make_date_key(obs_daily) %in% validation$daily
   obs_daily$flow_cfs[in_fold_daily] <- NA_real_
-}
-
-# If no zones, run is a routing reach only; revert dummy zone back to NULL
-if (n_zones == 0L) {
-  zones <- NULL
 }
 
 # Verify post-warmup observed flow exists in the calibration period for active components

@@ -22,6 +22,7 @@ REPO_ROOT <- normalizePath(dirname(.tests_dir), winslash = "/", mustWork = FALSE
 R_DIR <- file.path(REPO_ROOT, "R")
 
 source(file.path(R_DIR, "cli.R"))
+source(file.path(R_DIR, "inputs.R"))
 source(file.path(R_DIR, "cluster.R"))
 source(file.path(R_DIR, "metrics.R"))
 source(file.path(R_DIR, "wrappers.R"))
@@ -41,6 +42,7 @@ t0 <- proc.time()["elapsed"]
 
 test_files <- c(
   "test-cli.R",
+  "test-inputs.R",
   "test-objfun.R",
   "test-optimizer.R",
   "test-postprocess.R",

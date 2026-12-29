@@ -100,6 +100,7 @@ R/
   ├── cli.R             # base-R CLI parser, path helpers, core resolver, NA fills
   ├── cluster.R         # worker cluster setup (FORK on Unix, sequential PSOCK on Windows)
   ├── cv_metrics.R      # CV summaries and sufficient-statistics water-year resampling
+  ├── inputs.R          # shared basin time series and validation fold reader
   ├── metrics.R         # goodness-of-fit metrics (from published primary formulas)
   ├── obj_fun.R         # objective functions (edit this to add your own)
   ├── plots.R           # pure base-R diagnostic and CV summary plots
@@ -119,7 +120,7 @@ Refer to the example basins under `runs/` for the expected directory structure a
 [LID]/
   ├── flow_daily_[LID].csv             # Daily average flow observations (required)
   ├── flow_instantaneous_[LID].csv     # Instantaneous flow observations (optional)
-  ├── forcing_por_[LID]-[zone #].csv   # Forcing data for each zone (MAP, MAT, PTPS)
+  ├── forcing_por_[LID]-[zone #].csv   # Local forcing for each runoff zone (omit for routing-only basins)
   ├── pars_default.csv                 # Default parameter file (-99 marks optimized parameters)
   ├── pars_limits.csv                  # Upper/lower limits for optimized parameters
   └── [optional files...]
@@ -127,8 +128,8 @@ Refer to the example basins under `runs/` for the expected directory structure a
 
 **Optional Files:**
 
-- `forcing_validation_cv_[fold #]_[LID]-[zone #].csv`: Forcing data for cross-validation folds. Create folds by subsetting the POR forcing into even groups; any number of folds is supported.
-- `upflow_[RR LID].csv`: Upstream flow data for a routing reach (LAG-K model). Multiple upstream routed inputs are supported.
+- `upflow_[RR LID].csv` supplies flow for each upstream LAG-K reach. Routing-only basins use the upstream timestamps as their simulation grid. Upstream records must be complete and aligned with each other and any local forcing.
+- `validation_cv_[fold #].csv` or `forcing_validation_cv_[fold #]_[LID]-[zone #].csv` defines a validation fold. Period-of-record runs need neither file.
 
 **Notes:**
 
@@ -137,6 +138,22 @@ Refer to the example basins under `runs/` for the expected directory structure a
 - `fold #`: Numeric cross-validation fold ID starting at 1.
 - `RR LID`: Upstream reach LID (for example, `WCHW1` routed into `SAKW1`).
 - `flow_daily_[LID].csv` is required for calibration, postprocessing, and CV plots. `flow_instantaneous_[LID].csv` is optional unless `--objfun` includes an instantaneous flow component (anything other than `*_NULL`).
+
+### Defining cross-validation folds
+
+Any basin can use one timestamp-only file per fold, shared across zones. For example, `--cvfold 1` can use [SNAI1's validation_cv_1.csv](runs/routing_reach/SNAI1/validation_cv_1.csv). Its first day is shown below.
+
+```csv
+year,month,day,hour
+1979,10,1,0
+1979,10,1,6
+1979,10,1,12
+1979,10,1,18
+```
+
+List one row for each simulation timestamp to withhold. The model still runs the full record. Calibration withholds instantaneous observations at the listed hours and daily observations on every represented date. Keep the fold files with the basin inputs so `postprocess.R` can reproduce the same split.
+
+Existing per-zone forcing files work unchanged. Only their timestamps are used. If multiple files define the same fold, including a mix of formats, their timestamp sets must agree. The scripts report conflicting files or timestamps outside the simulation grid.
 
 ## Autocalibration Steps
 
@@ -159,7 +176,7 @@ optional arguments:
   -d, --dir             Input directory path [default: none]
   -b, --basin           Basin name [default: none]
   -o, --objfun          Objective function name [default: nselognse_NULL]
-  -c, --cvfold          CV fold to run (integer 1-4) [default: none]
+  -c, --cvfold          CV fold to run (positive integer) [default: none]
   -n, --num_cores       Number of cores to allocate for run, FULL uses all available cores - 2 [default: FULL]
   -i, --iterations      Override optimizer iteration count (for smoke tests only; not a usable calibration) [default: none]
   -s, --seed            Integer RNG seed for reproducible runs (default: random integer logged in run_settings.txt) [default: none]
