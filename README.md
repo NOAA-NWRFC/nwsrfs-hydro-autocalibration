@@ -246,7 +246,7 @@ Rscript cv-plots.R --dir runs/2zone --basins WGCM8 SAKW1 --seed 42
 
 **Notes:**
 
-- When multiple POR or CV runs exist for a fold, the run with the highest monthly NKGE sum is selected.
+- For each CV fold, the run with the highest combined sum of monthly NKGE across calibration and validation wins. An exact tie goes to the run with the higher calibration-period sum. If both sums tie, the first run in the directory listing wins.
 - Resampling (labeled "Stationary Bootstrapping" on the CV plot to match the published figures) draws `x` distinct water years without replacement from POR (`x` = rounded mean CV fold length) for a fixed total of `--n_boot` draws (default 8,000), split evenly across workers so total draws do not vary with core count.
 
 ## Additional Info

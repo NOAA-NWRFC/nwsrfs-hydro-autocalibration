@@ -80,6 +80,13 @@ split_boot_counts <- function(total, n_workers) {
   counts[counts > 0L]
 }
 
+monthly_nkge_sum <- function(df) {
+  sum(vapply(unique(df$month), function(m) {
+    sm <- df[df$month == m, , drop = FALSE]
+    1 / (2 - KGE(sm$sim_flow_cfs, sm$flow_cfs))
+  }, numeric(1L)))
+}
+
 process_basin_cv <- function(basin, basin_seed) {
   cat(basin, "\n")
 
@@ -175,22 +182,19 @@ process_basin_cv <- function(basin, basin_seed) {
     f_runs <- unique(cv_results_runs$run[cv_results_runs$fold == f])
     scores <- vapply(f_runs, function(r_name) {
       sub_r <- cv_results_runs[cv_results_runs$fold == f & cv_results_runs$run == r_name, , drop = FALSE]
-      tot <- 0
-      for (per in unique(sub_r$period)) {
-        sp <- sub_r[sub_r$period == per, , drop = FALSE]
-        for (m in unique(sp$month)) {
-          sm <- sp[sp$month == m, , drop = FALSE]
-          tot <- tot + 1 / (2 - KGE(sm$sim_flow_cfs, sm$flow_cfs))
-        }
-      }
-      tot
-    }, numeric(1L))
-    finite_idx <- which(is.finite(scores))
+      cal <- monthly_nkge_sum(sub_r[sub_r$period == "calb", , drop = FALSE])
+      val <- monthly_nkge_sum(sub_r[sub_r$period == "valid", , drop = FALSE])
+      c(total = cal + val, calibration = cal)
+    }, numeric(2L))
+    totals <- scores["total", ]
+    finite_idx <- which(is.finite(totals))
     if (length(finite_idx) == 0L) {
       cat("\t!!Skipping ", basin, " as CV fold ", f, " has no finite KGE score!!\n", sep = "")
       return(invisible(NULL))
     }
-    cv_results_best[k] <- f_runs[finite_idx[which.max(scores[finite_idx])]]
+    # For equal totals prefer higher calibration NKGE, then the first listed run.
+    tied <- finite_idx[totals[finite_idx] == max(totals[finite_idx])]
+    cv_results_best[k] <- f_runs[tied[which.max(scores["calibration", tied])]]
   }
   cv_results_runs_best <- cv_results_runs[cv_results_runs$run %in% cv_results_best, , drop = FALSE]
   rownames(cv_results_runs_best) <- NULL
@@ -208,10 +212,7 @@ process_basin_cv <- function(basin, basin_seed) {
   por_run_names <- unique(por_results_runs$run)
   por_scores <- vapply(por_run_names, function(r_name) {
     sub_r <- por_results_runs[por_results_runs$run == r_name, , drop = FALSE]
-    sum(vapply(unique(sub_r$month), function(m) {
-      sm <- sub_r[sub_r$month == m, , drop = FALSE]
-      1 / (2 - KGE(sm$sim_flow_cfs, sm$flow_cfs))
-    }, numeric(1L)))
+    monthly_nkge_sum(sub_r)
   }, numeric(1L))
   por_finite_idx <- which(is.finite(por_scores))
   if (length(por_finite_idx) == 0L) {
