@@ -97,25 +97,23 @@ test_that("dds() respects bounds, improves monotonically, and replays determinis
 })
 
 test_that("ep_dds() is deterministic and matches bit-for-bit across FORK and PSOCK", {
-  sphere_fn <- function(p) c(obj_fun = sum((p - c(1.5, -2.0, 0.7, 3.1, -0.4))^2))
-  bounds <- data.frame(
-    name = paste0("x", 1:5),
-    min = rep(-5, 5),
-    max = rep(5, 5),
-    stringsAsFactors = FALSE
-  )
+  d <- load_basin_data("1zone", "FSSO3")
+  bounds <- data.frame(name = names(d$lower), min = d$lower, max = d$upper)
+  ctx <- prepare_model_context(bounds$name, 6L, d$default_pars, d$obs_daily, d$obs_inst,
+                               d$forcing_raw, d$upflow, "kge_NULL", d$n_zones, d$cu_zones,
+                               obj_funs_env = obj_funs)
+  run_edds <- function(cluster_type) {
+    suppressMessages(ep_dds(
+      ctx, bounds, t_iter = 12L, n_cores = 2L,
+      seed = 777L, r_dir = R_DIR, cluster_type = cluster_type
+    ))
+  }
 
   # Test PSOCK explicitly on every platform (exercises Windows backend)
-  out_psock1 <- suppressMessages(ep_dds(
-    sphere_fn, bounds, t_iter = 40L, n_cores = 2L, r = 0.2,
-    seed = 777L, r_dir = R_DIR, cluster_type = "PSOCK"
-  ))
-  out_psock2 <- suppressMessages(ep_dds(
-    sphere_fn, bounds, t_iter = 40L, n_cores = 2L, r = 0.2,
-    seed = 777L, r_dir = R_DIR, cluster_type = "PSOCK"
-  ))
+  out_psock1 <- run_edds("PSOCK")
+  out_psock2 <- run_edds("PSOCK")
 
-  expect_identical(nrow(out_psock1$f_trace), 41L)
+  expect_identical(nrow(out_psock1$f_trace), 13L)
   expect_true(out_psock1$f_best < out_psock1$f_trace$obj_fun[1L], "ep_dds improved objective")
   expect_equal(unname(out_psock1$f_best), unname(out_psock2$f_best), tolerance = 0)
   expect_equal(unname(out_psock1$p_best), unname(out_psock2$p_best), tolerance = 0)
@@ -123,10 +121,7 @@ test_that("ep_dds() is deterministic and matches bit-for-bit across FORK and PSO
 
   # On Unix, verify FORK produces bit-for-bit identical result to PSOCK
   if (.Platform$OS.type != "windows") {
-    out_fork <- suppressMessages(ep_dds(
-      sphere_fn, bounds, t_iter = 40L, n_cores = 2L, r = 0.2,
-      seed = 777L, r_dir = R_DIR, cluster_type = "FORK"
-    ))
+    out_fork <- run_edds("FORK")
     expect_equal(unname(out_fork$f_best), unname(out_psock1$f_best), tolerance = 0)
     expect_equal(unname(out_fork$p_best), unname(out_psock1$p_best), tolerance = 0)
     expect_equal(out_fork$f_trace$obj_fun, out_psock1$f_trace$obj_fun, tolerance = 0)
@@ -531,8 +526,12 @@ test_that("DDS retains the incumbent through nonfinite model scores and accepts 
 })
 
 test_that("EDDS rejects a nonfinite initial score before searching", {
-  bounds <- data.frame(name = "x", min = 0, max = 1)
-  expect_error(ep_dds(function(p) c(obj_fun = -Inf), bounds, t_iter = 2L,
+  d <- load_basin_data("1zone", "FSSO3")
+  bounds <- data.frame(name = names(d$lower), min = d$lower, max = d$upper)
+  ctx <- prepare_model_context(bounds$name, 6L, d$default_pars, d$obs_daily, d$obs_inst,
+                               d$forcing_raw, d$upflow, "kge_NULL", d$n_zones, d$cu_zones)
+  ctx$obj_fun_fn <- function(daily, inst) -Inf
+  expect_error(ep_dds(ctx, bounds, t_iter = 2L,
                       n_cores = 1L, seed = 12L, r_dir = R_DIR), "single finite numeric")
 })
 

@@ -231,7 +231,7 @@ if (!grepl("^NULL_", obj_fun)) {
 }
 
 ##########################################################################
-#################### Directory Setup
+#################### Determine Run Directory
 ##########################################################################
 
 results_dir_prefix <- "results"
@@ -252,8 +252,18 @@ while (!nzchar(results_dir)) {
 
 target_path <- file.path(basin_dir, results_dir)
 
+##########################################################################
+#################### Autocalb Run Function Start
+##########################################################################
+
+# Run calibration with the basin inputs and settings prepared above.
+# Write results to a temporary directory, then publish them after checking
+# that all required files exist and are nonempty. Clean up the temporary
+# directory on exit, including if the run fails.
 run_calibration <- function() {
-  output_path <- tempfile(paste0(".tmp_", results_dir, "_"), basin_dir)
+ 
+  ####Directory Setup####
+   output_path <- tempfile(paste0(".tmp_", results_dir, "_"), basin_dir)
   if (!dir.create(output_path)) stop("Cannot create staging directory: ", output_path)
   on.exit(unlink(output_path, recursive = TRUE, expand = FALSE), add = TRUE)
   plot_path <- file.path(output_path, plot_dir)
@@ -263,10 +273,8 @@ run_calibration <- function() {
   # Export chosen objective function source
   dput(obj_funs[[paste0(obj_fun, "_obj")]], file = file.path(output_path, "objfun_code.R"))
 
-  ########################################################################
-  #################### Optimization
-  ########################################################################
-
+  ####Optimization####
+  
   ptm <- proc.time()
 
   out <- run_controller_edds(
@@ -291,18 +299,14 @@ run_calibration <- function() {
     }
   }
 
-  #############################################################################
-  #################### Create Output Plots
-  #############################################################################
-
+  ####Create Output Plots####
+  
   f_trace$iter <- seq_len(nrow(f_trace))
   plot_objfun_trace(f_trace, file.path(plot_path, "objfun_trace.pdf"))
   plot_param_trajectories(p_trace, file.path(plot_path, "trajectories_best.pdf"))
 
-  ##########################################################################
-  #################### Write Output Files
-  ##########################################################################
-
+  ####Write Output Files####
+  
   optimal_pars <- update_params(p_optimal, names(lower), default_pars)
   if (cu) {
     zone1_name <- names(forcing_raw)[1L]
@@ -375,13 +379,18 @@ run_calibration <- function() {
   }
   publish_results(output_path, target_path, overwrite)
 
-  ##############################################################################
-  #################### Final Screen Output
-  ##############################################################################
-
+  ####Final Screen Output####
+  
   print(opt_table, row.names = FALSE)
   cat(daily_stats, sep = "\n")
   cat(sprintf("Run took %d hr %d min %d sec\n", as.integer(hr), as.integer(min), as.integer(sec)))
 }
+##########################################################################
+#################### Autocalb Run Function End
+##########################################################################
 
+####Execute autocalb function.  
+#1) create run directories 
+#2) Optimize Parameters
+#3) Export results
 run_calibration()

@@ -6,7 +6,7 @@
 # Dependencies: base R, nwsrfsr, and sibling modules in R/
 # (cli.R, cluster.R, metrics.R, obj_fun.R).
 
-#' Update default parameter table with a vector of candidate parameter values.
+# Update default parameter table with a vector of candidate parameter values.
 update_params <- function(p, p_names, default_pars) {
   updated_pars <- as.data.frame(default_pars, stringsAsFactors = FALSE)
   updated_pars$p_name <- paste0(updated_pars$name, "_", updated_pars$zone)
@@ -324,9 +324,6 @@ model_wrapper <- function(p, p_names = NULL, dt_hours = 6, default_pars = NULL,
                           n_zones = NULL, cu_zones = character(0L),
                           return_flow = FALSE, ctx = NULL, obj_funs_env = NULL) {
   if (is.null(ctx)) {
-    if (is.null(obj_funs_env) && exists("obj_funs", inherits = TRUE)) {
-      obj_funs_env <- get("obj_funs", inherits = TRUE)
-    }
     ctx <- prepare_model_context(
       p_names = p_names, dt_hours = dt_hours, default_pars = default_pars,
       obs_daily = obs_daily, obs_inst = obs_inst,
@@ -470,13 +467,8 @@ run_controller_edds <- function(lower, upper, basin, dt_hours, default_pars,
                                 obs_daily, obs_inst, forcing, upflow = NULL,
                                 obj_fun = "rmse", n_zones, cu_zones = character(0L),
                                 n_cores, lite = FALSE, t_iter = NULL,
-                                seed = NULL, r_dir = NULL, obj_funs_env = NULL,
-                                cluster_type = NULL) {
+                                seed = NULL, r_dir = NULL, obj_funs_env) {
   if (is.null(t_iter) || is.na(t_iter)) t_iter <- if (isTRUE(lite)) 2500L else 5000L
-
-  if (is.null(obj_funs_env) && exists("obj_funs", inherits = TRUE)) {
-    obj_funs_env <- get("obj_funs", inherits = TRUE)
-  }
 
   ctx <- prepare_model_context(
     p_names = names(lower),
@@ -505,7 +497,6 @@ run_controller_edds <- function(lower, upper, basin, dt_hours, default_pars,
   )
 
   ep_dds(
-    fn = model_wrapper,
     p_bounds = data.frame(
       name = names(lower),
       min = unname(lower),
@@ -517,7 +508,6 @@ run_controller_edds <- function(lower, upper, basin, dt_hours, default_pars,
     r = 0.2,
     seed = seed,
     r_dir = r_dir,
-    cluster_type = cluster_type,
     ctx = ctx
   )
 }
@@ -553,14 +543,13 @@ edds_chunk_length <- function(i, t_iter) {
 #' Runs parallel independent DDS chains on worker processes, periodically
 #' synchronizing all workers to the best parameter vector found so far.
 #'
-#' When `ctx` is supplied, it is exported once to the worker processes so
+#' The model context is exported once to the worker processes so
 #' forcing and observation tables are not re-serialized on every check-in.
-ep_dds <- function(fn, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
-                   seed = NULL, r_dir = NULL, cluster_type = NULL,
-                   ctx = NULL, ...) {
+ep_dds <- function(ctx, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
+                   seed = NULL, r_dir = NULL, cluster_type = NULL) {
   # Step 1: Validate inputs before spawning workers
-  if (!is.function(fn)) {
-    stop("'fn' must be a function", call. = FALSE)
+  if (missing(ctx) || is.null(ctx)) {
+    stop("'ctx' must be a model context", call. = FALSE)
   }
   if (!is.data.frame(p_bounds)) {
     stop("parameters must be given as a data frame", call. = FALSE)
@@ -587,9 +576,6 @@ ep_dds <- function(fn, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
   }
   seed <- as.integer(seed)
 
-  extra_args <- list(...)
-  use_ctx <- !is.null(ctx)
-
   # Resolve R/ directory for PSOCK workers
   if (is.null(r_dir)) {
     if (exists("R_DIR", inherits = TRUE)) {
@@ -614,29 +600,19 @@ ep_dds <- function(fn, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
   assign(".Random.seed", master_stream, envir = .GlobalEnv)
 
   # Bootstrap workers using absolute paths (works on Windows PSOCK and from any cwd)
-  worker_init <- list(
-    r_dir = r_dir,
-    use_ctx = use_ctx,
-    ctx = if (use_ctx) {
-      # Strip obj_fun_fn closure before shipping; worker binds it from its own obj_funs
-      ctx_ship <- ctx
-      ctx_ship$obj_fun_fn <- NULL
-      ctx_ship
-    } else {
-      NULL
-    }
-  )
+  # Each worker loads its own copy of the objective function.
+  ctx_ship <- ctx
+  ctx_ship$obj_fun_fn <- NULL
+  worker_init <- list(r_dir = r_dir, ctx = ctx_ship)
   parallel::clusterExport(my_cluster, "worker_init", envir = environment())
   parallel::clusterEvalQ(my_cluster, {
     sys.source(file.path(worker_init$r_dir, "cli.R"), envir = .GlobalEnv)
     sys.source(file.path(worker_init$r_dir, "metrics.R"), envir = .GlobalEnv)
     assign("obj_funs", load_obj_funs(worker_init$r_dir, parent_env = .GlobalEnv), envir = .GlobalEnv)
     sys.source(file.path(worker_init$r_dir, "wrappers.R"), envir = .GlobalEnv)
-    if (isTRUE(worker_init$use_ctx)) {
-      .worker_ctx <- worker_init$ctx
-      .worker_ctx$obj_fun_fn <- obj_funs[[paste0(.worker_ctx$obj_fun, "_obj")]]
-      assign(".worker_ctx", .worker_ctx, envir = .GlobalEnv)
-    }
+    .worker_ctx <- worker_init$ctx
+    .worker_ctx$obj_fun_fn <- obj_funs[[paste0(.worker_ctx$obj_fun, "_obj")]]
+    assign(".worker_ctx", .worker_ctx, envir = .GlobalEnv)
     NULL
   })
 
@@ -645,20 +621,8 @@ ep_dds <- function(fn, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
   p_init <- stats::runif(nrow(p_bounds), min = p_bounds$min, max = p_bounds$max)
   p_best <- stats::setNames(p_init, p_bounds$name)
 
-  eval_master <- function(p_vec, return_flow = FALSE) {
-    if (use_ctx) {
-      fn(p_vec, return_flow = return_flow, ctx = ctx)
-    } else {
-      do.call(fn, c(list(p_vec), extra_args, if (return_flow) list(return_flow = TRUE) else list()))
-    }
-  }
-
-  f_best <- eval_master(p_best)
+  f_best <- model_wrapper(p_best, ctx = ctx)
   validate_objective_score(f_best)
-  if (is.null(names(f_best)) || any(names(f_best) == "")) {
-    stop("'fn' must return a named vector", call. = FALSE)
-  }
-  f_name <- names(f_best)[1L]
 
   # Pre-collect trace chunks on master (avoid O(N^2) rbind and worker trace IPC)
   p_chunks <- list(matrix(unname(p_best), nrow = 1L))
@@ -668,7 +632,7 @@ ep_dds <- function(fn, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
   message("===============================================================================================")
   message("                                     Running optimization")
   message("===============================================================================================")
-  can_report_daily <- use_ctx && sum(is.finite(ctx$results_daily_template$flow_cfs)) >= 2L
+  can_report_daily <- sum(is.finite(ctx$results_daily_template$flow_cfs)) >= 2L
 
   log_progress <- function(iter_num, f_val, p_len, p_vec) {
     progress <- paste0(
@@ -677,7 +641,7 @@ ep_dds <- function(fn, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
       "  Piter_Len:", format(as.integer(p_len), width = 6L, justify = "right")
     )
     if (can_report_daily) {
-      sim <- daily_diagnostic_pairs(eval_master(p_vec, return_flow = TRUE))
+      sim <- daily_diagnostic_pairs(model_wrapper(p_vec, return_flow = TRUE, ctx = ctx))
       if (nrow(sim) >= 2L) {
         if (iter_num == 0L) message("* Daily Flow Metrics Displayed")
         nse_best <- NSE(sim$sim_flow_cfs, sim$flow_cfs)
@@ -719,38 +683,17 @@ ep_dds <- function(fn, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
   while (i < t_iter) {
     p_iter <- edds_chunk_length(i, t_iter)
 
-    if (use_ctx) {
-      ep_dds_results <- parallel::clusterCall(
-        cl = my_cluster,
-        worker_dds_ctx,
-        p_bounds = bounds_slim,
-        f_best = f_best,
-        p_best = p_best,
-        c_iter = i,
-        t_iter = t_iter,
-        p_iter = p_iter,
-        r = r
-      )
-    } else {
-      ep_dds_results <- do.call(
-        parallel::clusterCall,
-        c(
-          list(
-            cl = my_cluster,
-            fun = dds,
-            fn = fn,
-            p_bounds = bounds_slim,
-            f_best = f_best,
-            p_best = p_best,
-            c_iter = i,
-            t_iter = t_iter,
-            p_iter = p_iter,
-            r = r
-          ),
-          extra_args
-        )
-      )
-    }
+    ep_dds_results <- parallel::clusterCall(
+      cl = my_cluster,
+      worker_dds_ctx,
+      p_bounds = bounds_slim,
+      f_best = f_best,
+      p_best = p_best,
+      c_iter = i,
+      t_iter = t_iter,
+      p_iter = p_iter,
+      r = r
+    )
 
     f_best_values <- vapply(ep_dds_results, function(x) as.numeric(x$f_best[1L]), numeric(1L))
     par_best <- which.min(f_best_values)
@@ -772,7 +715,7 @@ ep_dds <- function(fn, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
 
   p_trace <- as.data.frame(do.call(rbind, p_chunks))
   names(p_trace) <- p_bounds$name
-  f_trace <- data.frame(stats::setNames(list(unlist(f_chunks, use.names = FALSE)), f_name))
+  f_trace <- data.frame(obj_fun = unlist(f_chunks, use.names = FALSE))
 
   list(
     f_best = f_best,
