@@ -90,11 +90,12 @@ metrics_from_suffstats <- function(sums, c_s, c_o) {
   s_ds2 <- sums[4L]
   s_do2 <- sums[5L]
   s_dso <- sums[6L]
+  sum_o <- sums[7L]
 
   mean_ds <- s_ds / n
   mean_do <- s_do / n
   mu_s <- c_s + mean_ds
-  mu_o <- c_o + mean_do
+  mu_o <- sum_o / n
 
   # Centered sums of squares and cross-product around the subset means
   ss_s <- max(0, s_ds2 - n * mean_ds * mean_ds)
@@ -107,7 +108,6 @@ metrics_from_suffstats <- function(sums, c_s, c_o) {
 
   nse <- 1 - sse / ss_o
   sum_s <- n * mu_s
-  sum_o <- n * mu_o
   pb <- round(100 * (sum_s - sum_o) / sum_o, 1)
 
   sd_s <- sqrt(ss_s / (n - 1))

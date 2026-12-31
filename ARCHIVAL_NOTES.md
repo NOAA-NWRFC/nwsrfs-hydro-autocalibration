@@ -35,11 +35,11 @@ The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to 
 
 ### Correctness, Edge-Case, and Windows Fixes
 
-- **CV scoring warmup.** Run ranking, CV metrics, and bootstrap inputs use timestamps from the basin’s postprocessed period-of-record simulation. Daily scoring starts on simulation day 366 and six-hour scoring starts at step 1,461. The observed high-flow threshold uses the same eligible timestamps.
+- **CV scoring warmup ([cv-plots.R](cv-plots.R), [R/cv_metrics.R](R/cv_metrics.R)):** Run ranking, CV metrics, and bootstrap inputs use timestamps from the basin’s postprocessed period-of-record simulation. Daily scoring starts on simulation day 366 and six-hour scoring starts at step 1,461. The observed high-flow threshold uses the same eligible timestamps.
 - **POR validation loop index ([cv-plots.R](cv-plots.R)):** Fixed `por_results_dir[i]` (stale index from the CV loop) to validate each POR directory independently.
 - **Staged calibration output ([run-controller.R](run-controller.R), [R/cli.R](R/cli.R)):** Ordinary and overwrite runs stage files inside the basin and check for missing or empty outputs before publication. Overwrite moves the old run to a backup until the replacement succeeds. If rollback fails, the error identifies the retained backup.
-- **Objective validation ([R/wrappers.R](R/wrappers.R)):** The preflight check uses the optimizer’s post-warmup observations with validation dates masked. The preflight, initial evaluation and final best score must each produce a single finite numeric value. DDS skips nonfinite candidate scores and continues from the current best parameters.
-- **Non-finite CV/POR scores with `--cleanup` and empty Q95 subsets ([cv-plots.R](cv-plots.R)):** Guarded `which.max()` when all candidate runs in a CV fold or POR have non-finite monthly KGE so `--cleanup` never deletes POR/CV runs without a valid winner (skipping the basin with a diagnostic instead), and sized Q95 metadata columns (`period`, `run`, `fold`) to `nrow()` so zero-row high-flow subsets are omitted cleanly.
+- **Objective validation and sparse daily diagnostics ([R/wrappers.R](R/wrappers.R), [run-controller.R](run-controller.R)):** The preflight check uses the optimizer’s post-warmup observations with validation dates masked. The preflight, initial evaluation, and final best score must each produce a single finite numeric value. DDS skips nonfinite candidate scores and continues from the current best parameters. Instantaneous-only runs with fewer than two finite post-warmup daily pairs complete and publish normally, noting why daily diagnostics were unavailable.
+- **Deterministic CV selection, `--cleanup`, and empty Q95 subsets ([cv-plots.R](cv-plots.R)):** Ranks CV folds by combined calibration and validation monthly NKGE (breaking exact ties by calibration NKGE, then directory order), guards `which.max()` when all candidate runs in a CV fold or POR have non-finite monthly KGE, defers `--cleanup` deletion until after bootstrap and plotting succeed, and sizes Q95 metadata columns (`period`, `run`, `fold`) to `nrow()` so zero-row high-flow subsets are omitted cleanly.
 - **Windows drive-letter colons in `run_settings.txt` ([cv-plots.R](cv-plots.R)):** Replaced `read.table(..., sep = ":")` (which broke on `Input Directory: C:\...`) with anchored `^Objective Function:` line parsing.
 - **Multiple `--run` values ([postprocess.R](postprocess.R)):** Fixed `if (!is.na(run_dirs))` (error on length > 1 in R >= 4.2) to `if (!all(is.na(run_dirs)))`.
 - **CV forcing lookup ([run-controller.R](run-controller.R), [postprocess.R](postprocess.R)):** Replaced reliance on the leftover `zone` loop variable with explicit lookup of `^forcing_validation_cv_<fold>_.*\.csv$`.
@@ -85,7 +85,7 @@ All validation checks ran against isolated scratch copies, leaving existing `run
 
 ### CRAN `nwsrfsr 1.0.3` vs. GitHub `nwsrfsr 1.1.1`
 
-The full test suite ([tests/run-tests.R](tests/run-tests.R), 26 tests) and `test-parallel.R` (`FORK` and `PSOCK`) passed completely on both CRAN `nwsrfsr 1.0.3` (29.4 s) and GitHub `nwsrfsr` tag `v1.1.1` (22.9 s). Direct model comparison on Aug 12 optimal parameters:
+The full test suite ([tests/run-tests.R](tests/run-tests.R), 37 tests) and `test-parallel.R` (`FORK` and `PSOCK`) passed completely on both CRAN `nwsrfsr 1.0.3` (44.5 s) and GitHub `nwsrfsr` tag `v1.1.1` (32.2 s). Direct model comparison on Aug 12 optimal parameters:
 
 | Basin | `1.0.3` Obj | `1.1.1` Obj | Max Daily Flow Diff | Notes |
 | --- | ---: | ---: | ---: | --- |
