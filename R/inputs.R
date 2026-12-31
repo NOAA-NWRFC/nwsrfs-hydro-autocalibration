@@ -1,5 +1,7 @@
 # Time series and cross-validation inputs shared by calibration and postprocessing.
 
+WARMUP_DAYS <- 365L
+
 # Clean one observed outlet series before alignment. The hour column identifies
 # instantaneous data. Retained rows carry all their original metadata and stay
 # in file order. The path identifies the source in diagnostics.
@@ -142,4 +144,93 @@ read_cv_fold <- function(basin_dir, fold, grid) {
     }
   }
   reference
+}
+
+# Align one observation series to model rows. The indices refer to the cleaned
+# input table, so callers can recover flow and metadata without joining again.
+# Calibration eligibility and validation membership are independent of coverage.
+outlet_scoring_mask <- function(keys, columns, observations, eligible, fold_keys) {
+  obs_index <- rep(NA_integer_, length(keys))
+  observed <- rep(FALSE, length(keys))
+  if (!is.null(observations)) {
+    obs_index <- match(keys, make_date_key(observations, columns))
+    observed <- is.finite(observations$flow_cfs[obs_index])
+  }
+  validation <- keys %in% fold_keys
+  list(obs_index = obs_index, observed = observed, eligible = eligible,
+       validation = validation, calibration = eligible & !validation)
+}
+
+# Prepare masks on the full run. Supply daily_dates from sim_to_daily() with
+# spinup_years = 0L, cleaned outlet tables, and optionally the keys returned
+# by read_cv_fold(). Pass obj_fun for calibration coverage checks.
+#
+# The complete outlet dates also describe the CU input calendar for regular
+# instantaneous runs. Callers with a different CU input calendar can supply
+# its complete input dates explicitly as cu_input_dates.
+derive_scoring_masks <- function(grid, dt_hours, daily_dates, components,
+                                 obs_daily = NULL, obs_inst = NULL, fold_keys = NULL,
+                                 obj_fun = NULL, cu_input_dates = daily_dates) {
+  day_cols <- c("year", "month", "day")
+  inst_cols <- c(day_cols, "hour")
+  if (length(dt_hours) != 1L || !dt_hours %in% c(1L, 2L, 3L, 4L, 6L, 8L, 12L, 24L)) {
+    stop("Expected a supported model timestep in hours", call. = FALSE)
+  }
+  if (!nrow(grid) || !all(inst_cols %in% names(grid))) {
+    stop("Expected the full instantaneous model grid with year, month, day and hour",
+         call. = FALSE)
+  }
+  dates <- as.Date(sprintf("%04d-%02d-%02d", grid$year, grid$month, grid$day),
+                   format = "%Y-%m-%d")
+  # Use elapsed hours on a UTC calendar so leap days and year boundaries leave
+  # the fixed 365-day exclusion unchanged. Regular spacing also rejects overlaps.
+  grid_hours <- as.numeric(dates) * 24 + grid$hour
+  if (anyNA(grid_hours) || any(!grid$hour %in% 0:23) || any(diff(grid_hours) != dt_hours)) {
+    stop("Expected a complete instantaneous model grid at dt_hours spacing", call. = FALSE)
+  }
+  daily_start <- match(daily_dates, dates)
+  if (!inherits(daily_dates, "Date") || anyNA(daily_start) || is.unsorted(daily_start, strictly = TRUE)) {
+    stop("Expected ordered complete daily model dates on the instantaneous grid", call. = FALSE)
+  }
+
+  # SAC-SMA and routing-only configurations share the same elapsed-time cutoff.
+  warmup_steps <- WARMUP_DAYS * (24L %/% dt_hours)
+  cutoff <- grid_hours[1L] + warmup_steps * dt_hours
+  if (isTRUE(components$consuse_logic)) {
+    if (!inherits(cu_input_dates, "Date") || any(!cu_input_dates %in% dates) ||
+        is.unsorted(cu_input_dates, strictly = TRUE)) {
+      stop("Expected ordered complete CU input dates on the instantaneous grid", call. = FALSE)
+    }
+    # CU starts with the first complete input day, which can follow a partial
+    # first day of the instantaneous grid. Take the union of both warmup periods.
+    cu_cutoff <- if (length(cu_input_dates) < WARMUP_DAYS) Inf else
+      (as.numeric(cu_input_dates[WARMUP_DAYS]) + 1) * 24
+    cutoff <- max(cutoff, cu_cutoff)
+  }
+
+  inst_eligible <- grid_hours >= cutoff
+  # The package already chose complete days. Compare the start of each day
+  # with the cutoff and leave every daily and instantaneous row in the result.
+  inst <- outlet_scoring_mask(make_date_key(grid, inst_cols), inst_cols, obs_inst,
+                              inst_eligible, fold_keys$inst)
+  daily <- outlet_scoring_mask(make_date_key(grid)[daily_start], day_cols, obs_daily,
+                               inst_eligible[daily_start], fold_keys$daily)
+  daily$start_index <- daily_start  # Instantaneous row at the start of each complete day.
+
+  if (!is.null(obj_fun)) {
+    # Use the same calibration mask and finite observation counts for preflight
+    # as callers will use for scoring. NULL components can have no observations.
+    active <- c(daily = !grepl("^NULL_", obj_fun), instantaneous = !grepl("_NULL$", obj_fun))
+    masks <- list(daily = daily, instantaneous = inst)
+    for (series in names(active)[active]) {
+      mask <- masks[[series]]
+      count <- sum(mask$calibration & mask$observed)
+      if (count < 2L) {
+        stop("Insufficient post-warmup ", series, " observations (", count,
+             ") in the calibration period after the ", WARMUP_DAYS, "-day warmup",
+             call. = FALSE)
+      }
+    }
+  }
+  list(first_eligible_step = match(TRUE, inst_eligible), instantaneous = inst, daily = daily)
 }
