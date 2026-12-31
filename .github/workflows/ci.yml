@@ -45,14 +45,14 @@ jobs:
       # worker startup instead of at whichever calibration happened to run first.
       - name: Parallel backend, platform default
         shell: bash
-        run: Rscript test-parallel.R
+        run: Rscript tests/test-parallel.R
 
       # PSOCK is what Windows gets. Running it on Linux and macOS as well means a
       # bootstrap that only works under FORK gets caught on every platform.
       - name: Parallel backend, forced PSOCK
         if: runner.os != 'Windows'
         shell: bash
-        run: Rscript test-parallel.R PSOCK
+        run: Rscript tests/test-parallel.R PSOCK
 
       # Unit, regression, optimizer bounds/determinism, bootstrap suffstats parity,
       # --seed determinism (FORK & PSOCK), any-cwd, and base-R plotting tests.

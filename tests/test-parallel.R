@@ -5,10 +5,10 @@
 # then source the local R/ modules on each worker via absolute paths so the
 # scripts work from any working directory and on Windows PSOCK workers.
 #
-# Run from anywhere:
+# Run from the repository root, or pass the absolute script path from elsewhere.
 #
-#   Rscript test-parallel.R
-#   Rscript test-parallel.R PSOCK
+#   Rscript tests/test-parallel.R
+#   Rscript tests/test-parallel.R PSOCK
 #
 # Written by Cameron Bracken and Geoffrey Walters (2025-2026)
 # Please see the LICENSE file for license information
@@ -22,7 +22,7 @@
     normalizePath(getwd(), winslash = "/", mustWork = FALSE)
   }
 })
-R_DIR <- file.path(.script_dir, "R")
+R_DIR <- file.path(dirname(.script_dir), "R")
 
 source(file.path(R_DIR, "cli.R"))
 source(file.path(R_DIR, "cluster.R"))

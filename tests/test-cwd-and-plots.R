@@ -7,8 +7,8 @@ test_that("All CLI scripts work when invoked from outside the repository root", 
   dir.create(outside_wd, recursive = TRUE)
   on.exit(unlink(outside_wd, recursive = TRUE, force = TRUE), add = TRUE)
 
-  # test-parallel.R from outside repo root
-  r_par <- run_rscript(c(file.path(REPO_ROOT, "test-parallel.R"), "PSOCK"), wd = outside_wd)
+  # Parallel backend smoke test from outside the repository root
+  r_par <- run_rscript(c(file.path(REPO_ROOT, "tests", "test-parallel.R"), "PSOCK"), wd = outside_wd)
   expect_identical(r_par$status, 0L, paste(tail(r_par$output, 10), collapse = "\n"))
 
   # run-controller.R + postprocess.R from outside repo root

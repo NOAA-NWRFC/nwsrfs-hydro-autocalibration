@@ -94,7 +94,6 @@ The three workflow scripts live at the top level, shared modules live in `R/`, a
 run-controller.R        # 1. calibrate parameters via EDDS
 postprocess.R           # 2. simulate, export tables, and plot optimal runs
 cv-plots.R              # 3. compare CV folds against POR stationary bootstrap
-test-parallel.R         # check FORK / PSOCK worker cluster startup and RNG streams
 ARCHIVAL_NOTES.md       # record of archival refactoring, benchmarks, and validation
 R/
   ├── cli.R             # base-R CLI parser, path helpers, core resolver, NA fills
@@ -108,6 +107,7 @@ R/
   └── test-metrics.R    # optional validation of R/metrics.R against hydroGOF
 tests/
   ├── run-tests.R       # standalone test suite runner (zero test framework deps)
+  ├── test-parallel.R   # check FORK / PSOCK worker cluster startup and RNG streams
   └── test-*.R          # CLI, metrics, obj_fun, optimizer, postprocess, CV, cwd tests
 runs/                   # basin input data and (ignored) calibration output
 ```
@@ -312,15 +312,15 @@ Rscript R/test-metrics.R
 Three test entry points cover the parallel backend, unit/integration regressions, and metric validation:
 
 ```bash
-Rscript test-parallel.R         # platform default cluster backend (FORK on Unix, PSOCK on Windows)
-Rscript test-parallel.R PSOCK   # force the Windows PSOCK backend on any OS
+Rscript tests/test-parallel.R         # platform default cluster backend (FORK on Unix, PSOCK on Windows)
+Rscript tests/test-parallel.R PSOCK   # force the Windows PSOCK backend on any OS
 Rscript tests/run-tests.R       # full unit, parity, determinism, cwd, and base-R plotting suite
 Rscript R/test-metrics.R        # optional 345-check numerical comparison against hydroGOF
 ```
 
 Set `NWSRFS_CLUSTER_TYPE=PSOCK` to exercise the Windows PSOCK code path in `run-controller.R` or `cv-plots.R` on Linux or macOS.
 
-The GitHub Actions workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `test-parallel.R` (default and forced `PSOCK`), `tests/run-tests.R`, and end-to-end smoke calibrations/postprocessing/CV plots (`FSSO3`, `SFLN2`, `SAKW1`) across Ubuntu, macOS, and Windows, plus a separate `R/test-metrics.R` job against `hydroGOF`.
+The GitHub Actions workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `tests/test-parallel.R` (default and forced `PSOCK`), `tests/run-tests.R`, and end-to-end smoke calibrations/postprocessing/CV plots (`FSSO3`, `SFLN2`, `SAKW1`) across Ubuntu, macOS, and Windows, plus a separate `R/test-metrics.R` job against `hydroGOF`.
 
 ## Credits and References
 
