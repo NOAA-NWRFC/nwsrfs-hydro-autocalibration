@@ -525,14 +525,163 @@ test_that("DDS retains the incumbent through nonfinite model scores and accepts 
   expect_error(model_wrapper(p, ctx = ctx), "single numeric")
 })
 
-test_that("EDDS rejects a nonfinite initial score before searching", {
-  d <- load_basin_data("1zone", "FSSO3")
-  bounds <- data.frame(name = names(d$lower), min = d$lower, max = d$upper)
-  ctx <- prepare_model_context(bounds$name, 6L, d$default_pars, d$obs_daily, d$obs_inst,
-                               d$forcing_raw, d$upflow, "kge_NULL", d$n_zones, d$cu_zones)
+test_that("DDS initial draws use the seeded stream and honor both attempt limits", {
+  bounds <- data.frame(name = "x", min = 0, max = 1)
+  RNGkind("L'Ecuyer-CMRG")
+  set.seed(12L)
+  expected <- stats::runif(10L)
+  for (success in c(1L, 2L, 10L)) {
+    draws <- numeric()
+    objective <- function(p) {
+      draws <<- c(draws, unname(p))
+      if (length(draws) < success) NA else -2
+    }
+    set.seed(12L)
+    result <- initialize_dds_best(objective, bounds, 20L, "TEST", 12L)
+    expect_identical(draws, expected[seq_len(success)])
+    expect_identical(result$retries, success - 1L)
+    expect_equal(sum(result$rejections), success - 1L)
+    expect_identical(result$score, -2)
+  }
+  for (budget in c(2L, 20L)) {
+    attempts <- 0L
+    objective <- function(p) {
+      attempts <<- attempts + 1L
+      -Inf
+    }
+    limit <- min(budget, 10L)
+    expect_error(initialize_dds_best(objective, bounds, budget, "TEST", 12L),
+                 paste0("Basin TEST, seed 12.*", limit, " attempts.*objective returned -Inf = ", limit))
+    expect_identical(attempts, limit)
+  }
+  attempts <- 0L
+  broken <- function(p) {
+    attempts <<- attempts + 1L
+    stop("objective read failed")
+  }
+  expect_error(initialize_dds_best(broken, bounds, 20L, "TEST", 12L), "objective read failed")
+  expect_identical(attempts, 1L)
+})
+
+test_that("DDS consumes rejected steps without replacing them or changing the incumbent", {
+  bounds <- data.frame(name = "x", min = 0, max = 1)
+  incumbent <- c(x = 0.5)
+  proposals <- numeric()
+  values <- list(NA, NaN, Inf, -Inf, -2)
+  objective <- function(p) {
+    proposals <<- c(proposals, unname(p))
+    values[[length(proposals)]]
+  }
+  set.seed(112L)
+  rejected <- dds(objective, bounds, c(obj_fun = -1), incumbent, t_iter = 5L, p_iter = 5L)
+  expect_identical(rejected$f_trace, c(rep(-1, 4L), -2))
+  expect_identical(rejected$p_trace[1:4, 1L], rep(0.5, 4L))
+  expect_equal(rejected$rejections, stats::setNames(rep(1L, 4L),
+               paste("objective returned", c("NA", "NaN", "Inf", "-Inf"))))
+  recorded <- proposals
+  proposals <- numeric()
+  no_improvement <- function(p) {
+    proposals <<- c(proposals, unname(p))
+    0
+  }
+  set.seed(112L)
+  unchanged <- dds(no_improvement, bounds, c(obj_fun = -1), incumbent, t_iter = 5L, p_iter = 5L)
+  expect_identical(proposals, recorded)
+  expect_identical(unchanged$rejections, integer())
+  expect_error(dds(function(p) stop("broken worker objective"), bounds, -1, incumbent,
+                   t_iter = 5L, p_iter = 5L), "broken worker objective")
+})
+
+test_that("Candidate boundary rejects a verified model constraint and propagates setup and objective failures", {
+  tmp <- tempfile("dds_candidate_constraint_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  basin <- copy_basin_inputs(REPO_ROOT, "1zone", "FSSO3", tmp)
+  model <- with_model_test_stage(basin, function(stage) {
+    initialize_model_run(basin, stage, test_model_mapping(basin))
+  })
+  ctx <- prepare_candidate_context(model, basin, "kge_NULL", obj_funs)
+  p <- candidate_at_fraction(ctx$mapping, 0.5)
+  invalid <- p
+  invalid["talr_FSSO3-1"] <- 0
+  reason <- "rsnwelev(): parameter 'talr' (lapse rate) must be strictly positive (> 0)."
+  trial <- dds_trial(evaluate_candidate, invalid, ctx = ctx)
+  expect_identical(trial$rejection, reason)
+  expect_true(is.null(trial$score))
+  expect_error(dds_trial(evaluate_candidate, p[-1L], ctx = ctx), "candidate value")
+  bad <- ctx
+  bad$baseline["area_elev"] <- list(NULL)
+  expect_error(dds_trial(evaluate_candidate, p, ctx = bad), "requires area-elevation data")
+  # Even the same message from user objective code is a fatal objective error.
+  ctx$objective <- function(daily, inst) stop(reason)
+  expect_error(dds_trial(evaluate_candidate, p, ctx = ctx), "talr.*strictly positive")
+})
+
+test_that("EDDS aggregates losing chains and preserves seeded traces across worker backends", {
+  tmp <- tempfile("edds_rejections_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  basin <- copy_basin_inputs(REPO_ROOT, "routing_reach", "SNAI1", tmp)
+  series <- read_basin_series(basin, character())
+  defaults <- read_csv_df(file.path(basin, "pars_default.csv"))
+  daily <- read_csv_df(file.path(basin, "flow_daily_SNAI1.csv"))
+  limits <- read_csv_df(file.path(basin, "pars_limits.csv"))
+  bounds <- data.frame(name = limits$name, min = limits$lower, max = limits$upper)
+  ctx <- prepare_model_context(bounds$name, 6L, defaults, daily, NULL, series$forcing,
+                               series$upflow, "kge_NULL", n_zones = 0L, cu_zones = character())
+  ctx$basin <- "SNAI1"
+
+  # Each worker loads its own controlled objective through the normal bootstrap.
+  # Both chains reject four trials. One loses the check-in even though its
+  # rejected evaluations still count toward the total.
+  worker_dir <- file.path(tmp, "R")
+  dir.create(worker_dir)
+  stopifnot(all(file.copy(file.path(R_DIR, c("cli.R", "metrics.R", "wrappers.R")), worker_dir)))
+  writeLines(c(
+    "kge_NULL_obj <- local({",
+    "  calls <- 0L",
+    "  function(daily, inst) {",
+    "    calls <<- calls + 1L",
+    "    if (calls <= 4L) return(c(NA_real_, NaN, Inf, -Inf)[calls])",
+    "    mean(daily$sim_flow_cfs) / 10000 - 2",
+    "  }",
+    "})"
+  ), file.path(worker_dir, "obj_fun.R"))
+  run_edds <- function(backend) {
+    calls <- 0L
+    ctx$obj_fun_fn <- function(daily, inst) {
+      calls <<- calls + 1L
+      if (calls == 1L) NA_real_ else -1
+    }
+    out <- suppressMessages(ep_dds(ctx, bounds, t_iter = 12L, n_cores = 2L,
+                                    seed = 777L, r_dir = worker_dir, cluster_type = backend))
+    expect_identical(calls, 2L)
+    out
+  }
+  psock <- run_edds("PSOCK")
+  expect_identical(nrow(psock$f_trace), 12L)  # One rejected draw has no incumbent to log.
+  expect_identical(psock$f_trace$obj_fun[1:5], rep(-1, 5L))
+  expect_identical(psock$rejections, stats::setNames(c(3L, 2L, 2L, 2L),
+                   paste("objective returned", c("NA", "NaN", "Inf", "-Inf"))))
+  expect_identical(names(psock$rejections_by_chain), c("master", "worker_1", "worker_2"))
+  expect_equal(vapply(psock$rejections_by_chain, sum, integer(1L)), c(1L, 4L, 4L))
+  expect_identical(run_edds("PSOCK"), psock)
+  if (.Platform$OS.type != "windows") expect_identical(run_edds("FORK"), psock)
+
+  # Even when the budget is too short to find an incumbent, EDDS reports the
+  # basin and seed and never prints a fabricated iteration or score.
   ctx$obj_fun_fn <- function(daily, inst) -Inf
-  expect_error(ep_dds(ctx, bounds, t_iter = 2L,
-                      n_cores = 1L, seed = 12L, r_dir = R_DIR), "single finite numeric")
+  logs <- character()
+  withCallingHandlers(
+    expect_error(ep_dds(ctx, bounds, t_iter = 2L, n_cores = 1L, seed = 12L,
+                        r_dir = worker_dir, cluster_type = "PSOCK"),
+                 "SNAI1, seed 12.*2 attempts.*objective returned -Inf = 2"),
+    message = function(m) {
+      logs <<- c(logs, conditionMessage(m))
+      invokeRestart("muffleMessage")
+    }
+  )
+  expect_false(any(grepl("Fbest:", logs, fixed = TRUE)))
 })
 
 test_that("instantaneous-only CV runs publish with zero, one, or two usable daily pairs", {

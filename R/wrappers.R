@@ -354,17 +354,95 @@ prepare_candidate_context <- function(model, basin_dir, obj_fun, obj_funs_env, f
   masks <- derive_scoring_masks(model$grid, model$dt_hours, daily$date, baseline,
                                 obs_daily, obs_inst, fold_keys, obj_fun)
   day_cols <- c("year", "month", "day")
-  list(baseline = baseline, mapping = mapping, objective = objective, masks = masks,
+  list(baseline = baseline, mapping = mapping, objective = objective, masks = masks, basin = basin,
        daily = candidate_flow_template(daily[day_cols], masks$daily, obs_daily),
        instantaneous = if (is.null(obs_inst)) NULL else
          candidate_flow_template(model$grid, masks$instantaneous, obs_inst))
+}
+
+# Candidate rejections and accounting
+
+# nwsrfsr 1.1.1 reports parameter-domain errors as plain errors. Match the
+# verified messages exactly so a missing input or a failed package invariant
+# still stops calibration. This is used only around an initialized model update.
+reject_model_candidate <- function(error) {
+  reason <- conditionMessage(error)
+  known_constraints <- c(
+    "Gamma UH 'unit_shape' must be a finite value > 0.",
+    "Gamma UH 'unit_toc * unit_toc_adj' must be a finite value > 0.",
+    "Gamma UH 'unit_scale' must be a finite value > 0.",
+    "lagk(): table min/max limits for lag, k, and q must be >= 0.",
+    "lagk(): lagk_lagmax must be >= lagk_lagmin.",
+    "lagk(): lagk_kmax must be >= lagk_kmin.",
+    "lagk(): lagk_qmax must be strictly greater than lagk_qmin.",
+    "lagk(): initial states (init_co, init_if, init_of, init_stor) must be >= 0.",
+    "chanloss(): 'cl_type' must be 1 or 2.",
+    "chanloss(): period start/end months must be integers from 1 to 12.",
+    "consuse(): area_km2, irr_eff, rf_accum_rate, rf_decay_rate, and peadj must be > 0.",
+    "consuse(): min_flow must be >= 0.",
+    "consuse(): irr_eff, rf_accum_rate, and rf_decay_rate must be <= 1.",
+    "rsnwelev(): parameter 'talr' (lapse rate) must be strictly positive (> 0).",
+    "fa_nwrfc(): parameter 'alat' (latitude) must be within [-90, 90].",
+    "fa_nwrfc(): parameter 'zone_area' must be > 0.",
+    "fa_nwrfc(): 'peadj_01'..'peadj_12' values must be >= 0."
+  )
+  types <- c("map", "mat", "pet", "ptps")
+  forcing_constraints <- c(
+    sprintf("fa_nwrfc(): '%s_scale' must be > 0.", types),
+    sprintf("fa_nwrfc(): '%s_p_redist' must be in [0, 1].", types),
+    sprintf("fa_nwrfc(): '%s_std' must be > 0.", types),
+    sprintf("fa_nwrfc(): '%s_shift' must be within [-30, 30].", types),
+    sprintf("fa_nwrfc(): '%s_lower_*' must be <= '%s_upper_*' for all 12 months.", types, types)
+  )
+  if (!reason %in% c(known_constraints, forcing_constraints)) stop(error)
+  stop(errorCondition(reason, class = "dds_candidate_rejection"))
+}
+
+# Keep the original score payload for generic DDS objectives. The first value
+# determines acceptance, as in the original DDS loop.
+dds_trial <- function(fn, candidate, ...) {
+  score <- tryCatch(fn(candidate, ...), dds_candidate_rejection = identity)
+  if (inherits(score, "dds_candidate_rejection")) {
+    return(list(rejection = conditionMessage(score)))
+  }
+  if (!length(score)) validate_objective_score(score, require_finite = FALSE)
+  value <- validate_objective_score(score[1L], require_finite = FALSE)
+  if (!is.finite(value)) return(list(rejection = paste("objective returned", format(value))))
+  list(score = score, rejection = NULL)
+}
+
+add_dds_rejections <- function(counts, added) {
+  for (reason in names(added)) {
+    previous <- if (reason %in% names(counts)) counts[[reason]] else 0L
+    counts[reason] <- previous + added[[reason]]
+  }
+  counts
+}
+
+# Draw from the master stream until a real incumbent exists. Each retry uses
+# one scheduled search step, preserving the original initial draw and search
+# length when there are no rejections.
+initialize_dds_best <- function(fn, p_bounds, t_iter, basin, seed, ...) {
+  rejections <- integer()
+  for (attempt in seq_len(min(10L, t_iter))) {
+    p <- stats::setNames(stats::runif(nrow(p_bounds), p_bounds$min, p_bounds$max), p_bounds$name)
+    trial <- dds_trial(fn, p, ...)
+    if (is.null(trial$rejection)) {
+      return(list(p = p, score = trial$score, retries = attempt - 1L, rejections = rejections))
+    }
+    rejections <- add_dds_rejections(rejections, stats::setNames(1L, trial$rejection))
+  }
+  stop("Basin ", basin, ", seed ", seed, ": no valid initial DDS candidate after ", attempt,
+       " attempts. Rejections: ", paste(names(rejections), rejections, sep = " = ", collapse = "; "),
+       call. = FALSE)
 }
 
 # Score a single DDS candidate against the original midpoint run. The package
 # applies the retained timing and forcing options and returns the final outlet.
 # return_flow provides the calibration daily table used by progress and winner checks.
 evaluate_candidate <- function(candidate, ctx, return_flow = FALSE) {
-  run <- nwsrfsr::update_pars(ctx$baseline, parameter_updates(ctx$mapping, candidate))
+  updates <- parameter_updates(ctx$mapping, candidate)
+  run <- tryCatch(nwsrfsr::update_pars(ctx$baseline, updates), error = reject_model_candidate)
   daily <- nwsrfsr::sim_to_daily(run, obs = FALSE, spinup_years = 0L)
   results_daily <- ctx$daily$template
   results_daily$sim_flow_cfs <- daily$sim_cfs[ctx$daily$rows]
@@ -548,6 +626,7 @@ run_controller_edds <- function(lower, upper, basin, dt_hours, default_pars,
     cu_zones = cu_zones,
     obj_funs_env = obj_funs_env
   )
+  ctx$basin <- basin
 
   # Probe the same masked, post-warmup records used by model_wrapper().
   test_daily <- ctx$results_daily_template
@@ -681,13 +760,12 @@ ep_dds <- function(ctx, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
     NULL
   })
 
-  # Step 2: Initial random evaluation on master (stream 0)
-  i <- 0L
-  p_init <- stats::runif(nrow(p_bounds), min = p_bounds$min, max = p_bounds$max)
-  p_best <- stats::setNames(p_init, p_bounds$name)
-
-  f_best <- model_wrapper(p_best, ctx = ctx)
-  validate_objective_score(f_best)
+  # Step 2: Establish a finite incumbent on the master stream before logging.
+  basin <- if (is.null(ctx$basin)) "unknown" else ctx$basin
+  initial <- initialize_dds_best(model_wrapper, p_bounds, t_iter, basin, seed, ctx = ctx)
+  i <- initial$retries
+  p_best <- initial$p
+  f_best <- initial$score
 
   # Pre-collect trace chunks on master (avoid O(N^2) rbind and worker trace IPC)
   p_chunks <- list(matrix(unname(p_best), nrow = 1L))
@@ -708,7 +786,7 @@ ep_dds <- function(ctx, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
     if (can_report_daily) {
       sim <- daily_diagnostic_pairs(model_wrapper(p_vec, return_flow = TRUE, ctx = ctx))
       if (nrow(sim) >= 2L) {
-        if (iter_num == 0L) message("* Daily Flow Metrics Displayed")
+        if (iter_num == initial$retries) message("* Daily Flow Metrics Displayed")
         nse_best <- NSE(sim$sim_flow_cfs, sim$flow_cfs)
         pbias_best <- pbias(sim$sim_flow_cfs, sim$flow_cfs)
         r2_best <- rPearson(sim$sim_flow_cfs, sim$flow_cfs)^2
@@ -725,9 +803,11 @@ ep_dds <- function(ctx, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
     message(progress)
   }
 
-  log_progress(0L, f_best[1L], 1L, p_best)
+  log_progress(i, f_best[1L], 1L, p_best)
 
   worker_seeds_list <- list()
+  worker_rejections <- stats::setNames(rep(list(integer()), length(my_cluster)),
+                                        paste0("worker_", seq_along(my_cluster)))
   bounds_slim <- p_bounds[, c("name", "min", "max"), drop = FALSE]
 
   # Wrapper executed on workers when ctx is pre-exported
@@ -760,6 +840,9 @@ ep_dds <- function(ctx, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
       r = r
     )
 
+    # All chains spend their scheduled trials, including chains that lose the check-in.
+    worker_rejections <- Map(add_dds_rejections, worker_rejections,
+                             lapply(ep_dds_results, function(x) x$rejections))
     f_best_values <- vapply(ep_dds_results, function(x) as.numeric(x$f_best[1L]), numeric(1L))
     par_best <- which.min(f_best_values)
     winner <- ep_dds_results[[par_best]]
@@ -788,7 +871,9 @@ ep_dds <- function(ctx, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
     f_trace = f_trace,
     p_trace = p_trace,
     seeds = worker_seeds_list,
-    seed = seed
+    seed = seed,
+    rejections = Reduce(add_dds_rejections, worker_rejections, init = initial$rejections),
+    rejections_by_chain = c(list(master = initial$rejections), worker_rejections)
   )
 }
 
@@ -813,6 +898,7 @@ dds <- function(fn, p_bounds, f_best, p_best, c_iter = 0L,
 
   p_trace <- matrix(NA_real_, nrow = p_iter, ncol = n_pars)
   f_trace <- numeric(p_iter)
+  rejections <- integer()
 
   # Capture worker RNG state at chunk entry for stream-uniqueness verification
   worker_seed <- globalenv()$.Random.seed
@@ -849,9 +935,11 @@ dds <- function(fn, p_bounds, f_best, p_best, c_iter = 0L,
     }
 
     # Greedy acceptance
-    f_cand <- fn(p_cand, ...)
-    if (is.finite(f_cand[1L]) && f_cand[1L] <= f_best[1L]) {
-      f_best <- f_cand
+    trial <- dds_trial(fn, p_cand, ...)
+    if (!is.null(trial$rejection)) {
+      rejections <- add_dds_rejections(rejections, stats::setNames(1L, trial$rejection))
+    } else if (trial$score[1L] <= f_best[1L]) {
+      f_best <- trial$score
       p_best <- p_cand
     }
 
@@ -864,6 +952,7 @@ dds <- function(fn, p_bounds, f_best, p_best, c_iter = 0L,
     p_best = p_best,
     f_trace = f_trace,
     p_trace = p_trace,
-    seed = worker_seed
+    seed = worker_seed,
+    rejections = rejections
   )
 }
