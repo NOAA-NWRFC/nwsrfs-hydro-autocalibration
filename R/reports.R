@@ -76,3 +76,62 @@ prepare_outlet_replay <- function(basin_dir, run_dir) {
   model$masks <- masks
   model
 }
+
+# Component diagnostics --------------------------------------------------------
+
+# The package numbers state columns in the order of the supplied zones or
+# reaches. Replace those suffixes while keeping the timestamp columns intact.
+label_report_states <- function(states, identifiers) {
+  columns <- names(states)
+  indexed <- grepl("_[0-9]+$", columns)
+  index <- as.integer(sub("^.*_", "", columns[indexed]))
+  columns[indexed] <- paste0(sub("_[0-9]+$", "", columns[indexed]), "_", identifiers[index])
+  names(states) <- columns
+  states
+}
+
+# Return the full local state table with one flow column per UH.
+# Inactive local runs return NULL.
+prepare_local_diagnostics <- function(replay) {
+  run <- replay$run
+  if (!isTRUE(run$localflow_logic)) return(NULL)
+
+  states <- nwsrfsr::sac_snow_states(run$dt_hours, run$forcings, run$pars)
+  if (!isTRUE(run$snow17_logic)) {
+    # Rain-only runs still return dummy snow outputs from the combined routine.
+    snow_fields <- c("ptps", "swe", "aesc", "neghs", "liqw", "raim", "psfall", "prain")
+    states <- states[!sub("_[0-9]+$", "", names(states)) %in% snow_fields]
+  }
+  states <- label_report_states(states, run$zone_names)
+
+  # Reuse the saved local flow whenever there is just one UH, including a
+  # shared UH across several SAC zones. With multiple UHs, route the saved
+  # TCI using the same timing option as the winning simulation.
+  if (length(run$uh_zone_names) == 1L) {
+    states[[paste0("flow_", run$uh_zone_names)]] <- run$sacsnow_sf
+  } else {
+    flows <- nwsrfsr::uh(run$dt_hours, run$sacsnow_tci, run$pars, sum_zones = FALSE,
+                         start_of_timestep = replay$settings$shift_sf, return_inst = TRUE)
+    states[paste0("flow_", colnames(flows))] <- as.data.frame(flows)
+  }
+  states
+}
+
+# One LAG-K call provides both the routing states and the per-reach flows.
+# These flows are taken before any downstream channel loss or consumptive use.
+prepare_routed_diagnostics <- function(replay) {
+  run <- replay$run
+  if (!isTRUE(run$upflow_logic)) return(NULL)
+
+  reaches <- run$upflow_names
+  states <- nwsrfsr::lagk(run$dt_hours, run$upflow[reaches], run$pars, return_states = TRUE)
+  flows <- states[paste0("routed_", seq_along(reaches))]
+  # The saved total may differ by floating-point roundoff in summation.
+  if (!isTRUE(all.equal(rowSums(flows), run$lagk_route, tolerance = 1e-12))) {
+    stop("Routed flows do not sum to the winning LAG-K total for reaches ",
+         paste(reaches, collapse = ", "), call. = FALSE)
+  }
+  names(flows) <- reaches
+  list(flow = cbind(states[c("year", "month", "day", "hour")], flows),
+       states = label_report_states(states, reaches))
+}

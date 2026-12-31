@@ -474,21 +474,6 @@ for (basin in basins) {
       write_table_csv(data.frame(y = uh6hr), file.path(output_path, sprintf("uh_6hr_%s.csv", z)))
     }
 
-    ####################
-    # Cold states csv
-    ####################
-    cold_state_vars <- c("swe", "uztwc", "uzfwc", "lztwc", "lzfsc", "lzfpc", "adimc")
-    row_cold <- 365L * 4L + 1L
-    for (z in zones) {
-      cold_states_zonei <- paste0(cold_state_vars, "_", z)
-      cold_states <- data.frame(
-        variable = cold_state_vars,
-        value = as.numeric(optimal_states_6hr[row_cold, cold_states_zonei, drop = TRUE]),
-        stringsAsFactors = FALSE
-      )
-      write_table_csv(cold_states, file.path(output_path, sprintf("cold_states_%s.csv", z)))
-    }
-
     ##########################
     # Forcing factors csv
     ##########################

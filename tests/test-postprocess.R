@@ -39,7 +39,7 @@ test_that("postprocess.R handles multiple --run args, skips plots_valid on POR, 
 
   for (f in c("optimal_daily.csv", "optimal_6hr_inst.csv", "optimal_states_6hr.csv",
               "adc_FSSO3-1.csv", "uh_1hr_FSSO3-1.csv", "uh_6hr_FSSO3-1.csv",
-              "cold_states_FSSO3-1.csv", "fa_factors.csv")) {
+              "fa_factors.csv")) {
     expect_true(file.size(file.path(por_dir, f)) > 0, f)
   }
   for (f in c("scatter.pdf", "annual_hydrographs.pdf", "daily_cyclical.pdf", "monthly.pdf")) {
@@ -97,6 +97,8 @@ test_that("postprocess.R subtracts summed net diversions once across multiple CU
 
   r_pp <- run_rscript(c(file.path(REPO_ROOT, "postprocess.R"), "--dir", tmp, "--basins", "SFLN2"))
   expect_identical(r_pp$status, 0L, paste(tail(r_pp$output, 15), collapse = "\n"))
+  expect_true(file.size(file.path(res_dir, "optimal_states_6hr.csv")) > 0)
+  expect_identical(list.files(res_dir, pattern = "^cold_states_"), character())
 
   daily_out <- read_csv_df(file.path(res_dir, "optimal_daily.csv"))
   cu_states <- read_csv_df(file.path(res_dir, "optimal_consuse_states.csv"))

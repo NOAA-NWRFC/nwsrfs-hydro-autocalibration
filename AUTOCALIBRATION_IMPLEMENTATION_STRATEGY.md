@@ -317,8 +317,8 @@ Read Decisions 5, 7, 13, 15 in AUTOCALIBRATION_REFACTOR_PLAN.md.
 Edit only R/reports.R, tests/test-reports.R.
 
 Add in-memory helpers for active local and routed diagnostics only. Use one
-sac_snow_states call, label states with run$zone_names, omit inactive snow columns and
-take cold states at the first step after SAC spin-up on the unsplit record. For a single
+sac_snow_states call, label states with run$zone_names and omit inactive snow columns.
+Keep the full local state record for later reporting. For a single
 UH use run$sacsnow_sf. For several use uh on run$sacsnow_tci with sum_zones = FALSE and
 start_of_timestep = shift_sf. Label flow columns by UH identifier, including shared UHs.
 
@@ -326,7 +326,7 @@ Use one lagk call with return_states = TRUE in run$upflow_names order. Derive ro
 flows from its routed columns and verify their sum against run$lagk_route. Avoid
 shifting upstream or combined flow.
 
-Test DSBT2's exact six cold-state fields, FSSO3 SWE, WCHW1's two state sets and single
+Test DSBT2's full rain-only state record, FSSO3 SWE, WCHW1's two state sets and single
 flow, NRKW1's three reach labels and sums, and SNAI1's routing-only results. Verify both
 timing values. Do not implement CU, lookup tables or file output.
 ```

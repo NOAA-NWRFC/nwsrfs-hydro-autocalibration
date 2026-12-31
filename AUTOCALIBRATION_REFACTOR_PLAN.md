@@ -162,12 +162,12 @@ Use the returned dates and `sim_cfs` values for outlet flow. Let the package omi
 | Condition | Outputs to include |
 | --- | --- |
 | All runs | Daily and instantaneous outlet flows |
-| `isTRUE(run$localflow_logic)` | SAC-SMA states, zone cold states, forcing adjustments where applicable, and UHs per Decision 12 |
-| `isTRUE(run$snow17_logic)` | SNOW-17 states, snow water equivalent (SWE) in cold states, and areal depletion curve (ADC) files |
+| `isTRUE(run$localflow_logic)` | SAC-SMA states, forcing adjustments where applicable, and UHs per Decision 12 |
+| `isTRUE(run$snow17_logic)` | SNOW-17 states including snow water equivalent (SWE), and areal depletion curve (ADC) files |
 | `isTRUE(run$upflow_logic)` | Routed flows, routing states, and LAG-K tables |
 | `isTRUE(run$consuse_logic)` | CONSUSE states |
 
-**Acceptance checks.** Verify that `cold_states_DSBT2-1.csv` contains exactly `uztwc`, `uzfwc`, `lztwc`, `lzfsc`, `lzfpc`, and `adimc`. DSBT2 must have no snow columns or ADC files. Confirm that FSSO3 retains SWE and ADC outputs, SNAI1 retains outlet and routing outputs without local or snow files, and SFLN2 retains CONSUSE states. Check both calibration and validation tables where applicable.
+**Acceptance checks.** Verify that DSBT2 retains SAC-SMA states and has no snow columns or ADC files. Confirm that FSSO3 retains SWE and ADC outputs, SNAI1 retains outlet and routing outputs without local or snow files, and SFLN2 retains CONSUSE states. Check both calibration and validation tables where applicable. Verify that postprocessing creates no standalone `cold_states_*.csv` files.
 
 ## Decision 14 — Should the archival release require a faster `update_pars()`?
 
@@ -233,7 +233,7 @@ Use the complete record for model calculations. Verify `run$dt_hours` against th
 | Report | Source and remaining work |
 | --- | --- |
 | Instantaneous and daily outlet flow | Use `run$sim` and `daily$sim_cfs`. Take timestamps from `run$forcings[[1L]]` or, for routing-only runs, `run$upflow[[1L]]`. Join `run$daily_flow` and optional `run$inst_flow` by timestamp, retaining the existing imputation flag and CSV column names. Never reapply CHANLOSS or CONSUSE to the outlet. |
-| SAC-SMA and SNOW-17 states | Call `nwsrfsr::sac_snow_states(run$dt_hours, run$forcings, run$pars)` once. It reruns this component because the high-level result omits the full state history. Map numeric suffixes to `run$zone_names` and filter inactive fields. Take cold states from this same table at the first step after SAC spin-up, before splitting CV folds. |
+| SAC-SMA and SNOW-17 states | Call `nwsrfsr::sac_snow_states(run$dt_hours, run$forcings, run$pars)` once. It reruns this component because the high-level result omits the full state history. Map numeric suffixes to `run$zone_names` and filter inactive fields before splitting CV folds. |
 | Local flow columns | For one UH, use `run$sacsnow_sf`. For several UHs, call `nwsrfsr::uh()` with `run$sacsnow_tci`, `sum_zones = FALSE`, and `start_of_timestep = shift_sf`. Preserve the returned UH identifiers. WCHW1 has two sets of soil states and a single `flow_WCHW1` column. |
 | Routed flows and states | Call `nwsrfsr::lagk(run$dt_hours, run$upflow[run$upflow_names], run$pars, return_states = TRUE)` once. The `routed_*` columns supply the reach flows. Label them in the same reach order and verify their sum against `run$lagk_route`. |
 | UH tables | `nwsrfsr::uh_ordinates(run)` reuses `run$uh` at the native timestep. Apply Decision 12. |

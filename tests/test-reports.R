@@ -151,3 +151,112 @@ test_that("SFLN2 replay takes the post-CONSUSE outlet directly and refuses disab
   expect_error(prepare_outlet_replay(basin, "results_cv_2_01"),
                "SFLN2.*CONSUSE is disabled.*SFLN2-CU1")
 })
+
+test_that("DSBT2 keeps the unsplit SAC record and omits snow outputs", {
+  tmp <- tempfile("reports_dsbt2_states_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  basin <- copy_basin_inputs(REPO_ROOT, "1zone", "DSBT2", tmp)
+  save_report_test_run(basin, "results_cv_1_01", forcing_adj = "none")
+  replay <- suppressWarnings(prepare_outlet_replay(basin, "results_cv_1_01"))
+  local <- prepare_local_diagnostics(replay)
+  fields <- c("uztwc", "uzfwc", "lztwc", "lzfsc", "lzfpc", "adimc")
+  zone_columns <- paste0(fields, "_DSBT2-1")
+  expect_true(all(zone_columns %in% names(local)))
+  expect_true(replay$masks$instantaneous$validation[2921L])
+  expect_false(any(grepl("^(ptps|swe|aesc|neghs|liqw|raim|psfall|prain)_", names(local))))
+  expect_identical(local[names(replay$grid)], replay$grid)
+  expect_identical(local[["flow_DSBT2-1"]], replay$run$sacsnow_sf)
+  expect_true(is.null(prepare_routed_diagnostics(replay)))
+})
+
+test_that("FSSO3 retains SWE in the full local record", {
+  tmp <- tempfile("reports_fsso3_swe_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  basin <- copy_basin_inputs(REPO_ROOT, "1zone", "FSSO3", tmp)
+  save_report_test_run(basin, "results_por_01", shift_sf = TRUE)
+  replay <- prepare_outlet_replay(basin, "results_por_01")
+  local <- prepare_local_diagnostics(replay)
+  run <- replay$run
+  direct <- nwsrfsr::sac_snow_states(run$dt_hours, run$forcings, run$pars)
+  expect_identical(local[["swe_FSSO3-1"]], direct$swe_1)
+  expect_true(any(direct$swe_1 > 0))
+  expect_identical(local[["flow_FSSO3-1"]], run$sacsnow_sf)
+})
+
+test_that("WCHW1 keeps two sets of soil states and one shared UH flow at both timings", {
+  tmp <- tempfile("reports_shared_uh_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  basin <- copy_basin_inputs(REPO_ROOT, "2zone", "WCHW1", tmp)
+  results <- lapply(c(FALSE, TRUE), function(shift_sf) {
+    run_dir <- sprintf("results_por_%02d", 1L + shift_sf)
+    save_report_test_run(basin, run_dir, shift_sf = shift_sf)
+    replay <- prepare_outlet_replay(basin, run_dir)
+    run <- replay$run
+    local <- prepare_local_diagnostics(replay)
+    expect_true(run$shared_uh_logic)
+    expect_identical(grep("^uztwc_", names(local), value = TRUE),
+                     c("uztwc_WCHW1-1", "uztwc_WCHW1-2"))
+    expect_identical(grep("^flow_", names(local), value = TRUE), "flow_WCHW1")
+    expect_identical(local$flow_WCHW1, run$sacsnow_sf)
+    local
+  })
+  expect_identical(results[[2L]]$flow_WCHW1,
+                   c(results[[1L]]$flow_WCHW1[1L], head(results[[1L]]$flow_WCHW1, -1L)))
+  expect_identical(results[[1L]]$uztwc_WCHW1-2, results[[2L]]$uztwc_WCHW1-2)
+})
+
+test_that("NRKW1 local flows use UH identifiers and LAG-K states follow all three reaches", {
+  tmp <- tempfile("reports_nrkw1_routes_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  basin <- copy_basin_inputs(REPO_ROOT, "2zone", "NRKW1", tmp)
+  results <- lapply(c(FALSE, TRUE), function(shift_sf) {
+    run_dir <- sprintf("results_por_%02d", 1L + shift_sf)
+    save_report_test_run(basin, run_dir, shift_sf = shift_sf)
+    replay <- prepare_outlet_replay(basin, run_dir)
+    run <- replay$run
+    local <- prepare_local_diagnostics(replay)
+    flow_columns <- grep("^flow_", names(local), value = TRUE)
+    expect_identical(flow_columns, paste0("flow_", run$uh_zone_names))
+    expect_equal(rowSums(local[flow_columns]), run$sacsnow_sf, tolerance = 1e-12)
+    tci_columns <- paste0("tci_", run$zone_names)
+    expect_equal(as.matrix(local[tci_columns]), run$sacsnow_tci, tolerance = 1e-12)
+
+    reaches <- c("MFNW1", "NFNW1", "NSSW1")
+    # The helper must use the explicit model reach order even when the list
+    # itself is in a different order.
+    replay$run$upflow <- rev(run$upflow)
+    routed <- prepare_routed_diagnostics(replay)
+    expect_identical(names(routed$flow), c(names(replay$grid), reaches))
+    expect_identical(grep("^routed_", names(routed$states), value = TRUE), paste0("routed_", reaches))
+    expect_identical(grep("^k_storage_", names(routed$states), value = TRUE), paste0("k_storage_", reaches))
+    expect_identical(routed$flow[names(replay$grid)], replay$grid)
+    expect_equal(rowSums(routed$flow[reaches]), run$lagk_route, tolerance = 1e-12)
+    direct <- nwsrfsr::lagk(run$dt_hours, run$upflow[reaches], run$pars, sum_routes = FALSE)
+    expect_equal(as.matrix(routed$flow[reaches]), direct, tolerance = 1e-12)
+    list(local = local[flow_columns], routed = routed)
+  })
+  expect_false(identical(results[[1L]]$local, results[[2L]]$local))
+  expect_identical(results[[1L]]$routed, results[[2L]]$routed)
+})
+
+test_that("SNAI1 emits only routing diagnostics and checks the winning routed sum", {
+  tmp <- tempfile("reports_snai1_routes_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  basin <- copy_basin_inputs(REPO_ROOT, "routing_reach", "SNAI1", tmp)
+  save_report_test_run(basin, "results_por_01", shift_sf = TRUE)
+  replay <- prepare_outlet_replay(basin, "results_por_01")
+  expect_true(is.null(prepare_local_diagnostics(replay)))
+  routed <- prepare_routed_diagnostics(replay)
+  expect_identical(names(routed$flow), c(names(replay$grid), "SHYI1"))
+  expect_identical(names(routed$states), c(names(replay$grid), "routed_SHYI1", "lag_time_SHYI1",
+                                          "k_inflow_SHYI1", "k_storage_SHYI1"))
+  expect_identical(routed$flow$SHYI1, replay$run$lagk_route)
+  expect_false(identical(routed$flow$SHYI1, replay$instantaneous$sim_flow_cfs))
+  replay$run$lagk_route <- replay$run$lagk_route + 1
+  expect_error(prepare_routed_diagnostics(replay), "Routed flows do not sum.*SHYI1")
+})
