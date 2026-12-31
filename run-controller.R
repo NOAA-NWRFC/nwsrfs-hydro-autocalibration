@@ -22,7 +22,7 @@ source(file.path(R_DIR, "run_settings.R"))
 source(file.path(R_DIR, "model_run.R"))
 source(file.path(R_DIR, "cluster.R"))
 source(file.path(R_DIR, "metrics.R"))
-source(file.path(R_DIR, "wrappers.R"))
+source(file.path(R_DIR, "optimizer.R"))
 source(file.path(R_DIR, "plots.R"))
 obj_funs <- load_obj_funs(R_DIR)
 

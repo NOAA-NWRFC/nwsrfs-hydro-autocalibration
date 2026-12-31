@@ -8,7 +8,7 @@
 # goodness-of-fit package. The R package hydroGOF (Zambrano-Bigiarini, GPL >= 2)
 # implements the same set of published metrics and was used as an external
 # reference to check these implementations numerically; every function here
-# agrees with hydroGOF 0.7-0 to within 1e-9 (see the checks in `test-metrics.R`).
+# agrees with hydroGOF 0.7-0 to within 1e-9 (see the checks in `tests/test-metrics.R`).
 # hydroGOF is GPL licensed and this project is Apache 2.0, so no hydroGOF code
 # could be vendored here.
 #

@@ -7,20 +7,6 @@
 # with pure base R so the repository has zero GPL dependencies and scripts can run
 # from any working directory on Linux, macOS, and Windows.
 
-#' Resolve the directory containing the currently executing script.
-#'
-#' Handles `--file=...` passed by Rscript (including Windows backslashes and
-#' spaces in paths) and falls back to `default` when run interactively.
-get_script_dir <- function(default = getwd()) {
-  args <- commandArgs(trailingOnly = FALSE)
-  file_arg <- grep("^--file=", args, value = TRUE)
-  if (length(file_arg) > 0L) {
-    script_path <- sub("^--file=", "", file_arg[1L])
-    return(normalizePath(dirname(script_path), winslash = "/", mustWork = FALSE))
-  }
-  normalizePath(default, winslash = "/", mustWork = FALSE)
-}
-
 #' Source R/obj_fun.R into an isolated environment that can see R/metrics.R.
 #'
 #' Keeping objective functions in a dedicated environment preserves the

@@ -36,10 +36,7 @@ run_basin_model <- function(basin_dir, run_dir, shift_sf, forcing_adj) {
 check_model_forcing_limits <- function(mapping, run, forcing_adj, basin) {
   table <- mapping$midpoint
   adjustments <- sub("_.*$", "", table$name)
-  active <- if (isTRUE(run$localflow_logic)) forcing_adj_types(forcing_adj) else character()
-  if (!isTRUE(run$snow17_logic) || !isTRUE(run$ptps_logic) || isTRUE(run$area_elev_logic)) {
-    active <- setdiff(active, "ptps")
-  }
+  active <- effective_forcing_adjustments(run, forcing_adj)
   disabled <- table$type %in% c("fa", "fa_limit") & adjustments %in% RUN_FORCING_TYPES &
     !adjustments %in% active
   suppressed <- disabled[mapping$free_rows]

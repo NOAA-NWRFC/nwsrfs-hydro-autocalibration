@@ -103,10 +103,10 @@ R/
   ├── metrics.R         # goodness-of-fit metrics (from published primary formulas)
   ├── obj_fun.R         # objective functions (edit this to add your own)
   ├── plots.R           # pure base-R diagnostic and CV summary plots
-  ├── wrappers.R        # pre-indexed model wrapper, EDDS, and DDS
-  └── test-metrics.R    # optional validation of R/metrics.R against hydroGOF
+  └── optimizer.R       # candidate evaluation, EDDS, and DDS
 tests/
   ├── run-tests.R       # standalone test suite runner (zero test framework deps)
+  ├── test-metrics.R    # optional validation of R/metrics.R against hydroGOF
   ├── test-parallel.R   # check FORK / PSOCK worker cluster startup and RNG streams
   └── test-*.R          # CLI, metrics, obj_fun, optimizer, postprocess, CV, cwd tests
 runs/                   # basin input data and (ignored) calibration output
@@ -308,7 +308,7 @@ numbers (`01` through `12`).
 
 ```bash
 Rscript -e "renv::install('hydroGOF')"
-Rscript R/test-metrics.R
+Rscript tests/test-metrics.R
 ```
 
 ## Testing
@@ -319,12 +319,12 @@ Three test entry points cover the parallel backend, unit/integration regressions
 Rscript tests/test-parallel.R         # platform default cluster backend (FORK on Unix, PSOCK on Windows)
 Rscript tests/test-parallel.R PSOCK   # force the Windows PSOCK backend on any OS
 Rscript tests/run-tests.R       # full unit, parity, determinism, cwd, and base-R plotting suite
-Rscript R/test-metrics.R        # optional 345-check numerical comparison against hydroGOF
+Rscript tests/test-metrics.R     # optional 345-check numerical comparison against hydroGOF
 ```
 
 Set `NWSRFS_CLUSTER_TYPE=PSOCK` to exercise the Windows PSOCK code path in `run-controller.R` or `cv-plots.R` on Linux or macOS.
 
-The GitHub Actions workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `tests/test-parallel.R` (default and forced `PSOCK`), `tests/run-tests.R`, and end-to-end smoke calibrations/postprocessing/CV plots (`FSSO3`, `SFLN2`, `SAKW1`) across Ubuntu, macOS, and Windows, plus a separate `R/test-metrics.R` job against `hydroGOF`.
+The GitHub Actions workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `tests/test-parallel.R` (default and forced `PSOCK`), `tests/run-tests.R`, and end-to-end smoke calibrations/postprocessing/CV plots (`FSSO3`, `SFLN2`, `SAKW1`) across Ubuntu, macOS, and Windows, plus a separate `tests/test-metrics.R` job against `hydroGOF`.
 
 ## Credits and References
 
@@ -336,7 +336,7 @@ If adapting this code, please credit this repository as the original source.
 
 ## Acknowledgments
 
-The dynamically dimensioned search (DDS) step in [R/wrappers.R](R/wrappers.R) is an independent Apache-2.0 reimplementation of Equations 1–4 from:
+The dynamically dimensioned search (DDS) step in [R/optimizer.R](R/optimizer.R) is an independent Apache-2.0 reimplementation of Equations 1–4 from:
 
 Tolson, B. A., and C. A. Shoemaker. 2007. "Dynamically dimensioned search algorithm for computationally efficient watershed model calibration." _Water Resources Research_ 43, W01413. [https://doi.org/10.1029/2005WR004723](https://doi.org/10.1029/2005WR004723)
 

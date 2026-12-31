@@ -149,4 +149,4 @@ jobs:
         run: Rscript -e 'renv::install("hydroGOF")'
 
       - name: Compare metrics against hydroGOF
-        run: Rscript R/test-metrics.R
+        run: Rscript tests/test-metrics.R

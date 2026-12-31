@@ -562,7 +562,7 @@ test_that("EDDS aggregates losing chains and preserves seeded traces across work
   # rejected evaluations still count toward the total.
   worker_dir <- file.path(tmp, "R")
   dir.create(worker_dir)
-  stopifnot(all(file.copy(file.path(R_DIR, c("cli.R", "metrics.R", "parameters.R", "wrappers.R")), worker_dir)))
+  stopifnot(all(file.copy(file.path(R_DIR, c("cli.R", "metrics.R", "parameters.R", "optimizer.R")), worker_dir)))
   writeLines(c(
     "kge_NULL_obj <- local({",
     "  calls <- 0L",

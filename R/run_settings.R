@@ -64,6 +64,19 @@ forcing_adj_types <- function(selection) {
   argument
 }
 
+# Derive the active set from the requested selection and model component flags.
+# Routing-only runs have no local adjustments. Monthly PTPS adjustment applies
+# to supplied precipitation typing with snow active. RSnwElev can still derive
+# PTPS independently of the monthly adjustments.
+effective_forcing_adjustments <- function(run, selection) {
+  if (!isTRUE(run$localflow_logic)) return(character())
+  adjustments <- forcing_adj_types(selection)
+  if (!isTRUE(run$snow17_logic) || !isTRUE(run$ptps_logic) || isTRUE(run$area_elev_logic)) {
+    adjustments <- setdiff(adjustments, "ptps")
+  }
+  adjustments
+}
+
 normalize_dt_hours <- function(value) {
   # These intervals are supported by the model. Saved values use whole-hour text.
   supported <- c(1L, 2L, 3L, 4L, 6L, 8L, 12L, 24L)
@@ -95,14 +108,7 @@ run_settings_from_run <- function(run, objective_function, shift_sf = FALSE, for
   # The package uses NULL for inactive snow and UH flags on routing-only runs.
   for (key in RUN_COMPONENT_FLAGS) settings[[key]] <- isTRUE(run[[key]])
   # Save the requested selection for replay and derive the active set separately.
-  adjustments <- forcing_adj_types(settings$forcing_adj)
-  if (!settings$localflow_logic) adjustments <- character()  # Routing-only runs have no local forcing.
-  # PTPS adjustment applies only to supplied precipitation typing with snow active.
-  # RSnwElev can still derive PTPS when monthly forcing adjustments are disabled.
-  if (!settings$snow17_logic || !settings$ptps_logic || settings$area_elev_logic) {
-    adjustments <- setdiff(adjustments, "ptps")
-  }
-  settings$forcing_adj_effective <- adjustments
+  settings$forcing_adj_effective <- effective_forcing_adjustments(run, settings$forcing_adj)
 
   settings$uh_type <- if (is.null(run$uh_type)) "none" else run$uh_type  # No local UH on routing-only runs.
   # Keep identifier case and order, including shared UH and upstream reach IDs.

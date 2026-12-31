@@ -1,6 +1,6 @@
 #!/usr/bin/env Rscript
 
-# Checks the parallel backend that ep_dds() in R/wrappers.R and the bootstrap in
+# Checks the parallel backend that ep_dds() in R/optimizer.R and the bootstrap in
 # cv-plots.R rely on. Both pick FORK on Linux and macOS and PSOCK on Windows,
 # then source the local R/ modules on each worker via absolute paths so the
 # scripts work from any working directory and on Windows PSOCK workers.
@@ -27,7 +27,7 @@ R_DIR <- file.path(dirname(.script_dir), "R")
 source(file.path(R_DIR, "cli.R"))
 source(file.path(R_DIR, "cluster.R"))
 source(file.path(R_DIR, "metrics.R"))
-source(file.path(R_DIR, "wrappers.R"))
+source(file.path(R_DIR, "optimizer.R"))
 
 failures <- 0L
 checks <- 0L

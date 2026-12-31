@@ -284,7 +284,7 @@ edds_chunk_length <- function(i, t_iter) {
 # Source the evaluator and its dependencies relative to the controller.
 # This function is self-contained so it can run on a fresh PSOCK worker.
 initialize_edds_worker <- function(r_dir, ctx) {
-  for (module in c("cli.R", "metrics.R", "parameters.R", "wrappers.R")) {
+  for (module in c("cli.R", "metrics.R", "parameters.R", "optimizer.R")) {
     sys.source(file.path(r_dir, module), envir = .GlobalEnv)
   }
   objectives <- load_obj_funs(r_dir, parent_env = .GlobalEnv)

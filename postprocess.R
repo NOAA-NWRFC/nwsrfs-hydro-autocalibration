@@ -18,14 +18,14 @@ R_DIR <- file.path(.script_dir, "R")
 source(file.path(R_DIR, "cli.R"))
 source(file.path(R_DIR, "inputs.R"))
 source(file.path(R_DIR, "metrics.R"))
-source(file.path(R_DIR, "wrappers.R"))
+source(file.path(R_DIR, "optimizer.R"))
 source(file.path(R_DIR, "plots.R"))
 
 ##############################################################################
 # !!To ensure correct parameter/forcings/upstream flow get mapped correctly to
 # intended zone/process. The default or optimal parameter file, forcing list, and
 # upstream flow list MUST be alphabetized by zone or basin names prior to calling
-# wrappers.R or nwsrfsr functions.
+# optimizer.R or nwsrfsr functions.
 
 cli_spec <- list(
   list(name = "dir", long = "--dir", short = "-d", type = "character", default = NA_character_,

@@ -5,7 +5,7 @@
 # project; it is only needed to run this check. Install it first with:
 #
 #   Rscript -e "install.packages('hydroGOF')"
-#   ./R/test-metrics.R
+#   Rscript tests/test-metrics.R
 #
 # Written by Cameron Bracken and Geoffrey Walters (2025)
 # Please see the LICENSE file for license information
@@ -16,11 +16,11 @@
   if (length(file_arg) > 0L) {
     normalizePath(dirname(sub("^--file=", "", file_arg[1L])), winslash = "/", mustWork = FALSE)
   } else {
-    normalizePath(file.path(getwd(), "R"), winslash = "/", mustWork = FALSE)
+    normalizePath(file.path(getwd(), "tests"), winslash = "/", mustWork = FALSE)
   }
 })
 metrics <- new.env(parent = globalenv())
-sys.source(file.path(.script_dir, "metrics.R"), envir = metrics)
+sys.source(file.path(dirname(.script_dir), "R", "metrics.R"), envir = metrics)
 
 if (!requireNamespace("hydroGOF", quietly = TRUE)) {
   stop("hydroGOF is needed to run this check, install it with install.packages('hydroGOF')")
