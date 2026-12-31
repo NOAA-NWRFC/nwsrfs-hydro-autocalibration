@@ -26,6 +26,7 @@ source(file.path(R_DIR, "inputs.R"))
 source(file.path(R_DIR, "parameters.R"))
 source(file.path(R_DIR, "run_settings.R"))
 source(file.path(R_DIR, "model_run.R"))
+source(file.path(R_DIR, "reports.R"))
 source(file.path(R_DIR, "cluster.R"))
 source(file.path(R_DIR, "metrics.R"))
 source(file.path(R_DIR, "optimizer.R"))
@@ -49,6 +50,7 @@ test_files <- c(
   "test-parameters.R",
   "test-run-settings.R",
   "test-model-run.R",
+  "test-reports.R",
   "test-objfun.R",
   "test-candidates.R",
   "test-optimizer.R",
