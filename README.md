@@ -5,7 +5,7 @@
 > **Maintenance and Archival Status:** This repository is being prepared for an archival, maintenance-free state. The scripts remain functional as a standalone reference implementation of the NWRFC autocalibration workflow, while ongoing model and calibration development is moving into the R and Python model packages in [NOAA-NWRFC/nwsrfs-hydro-models](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models):
 >
 > - **R (`nwsrfsr`):** [CRAN](https://cran.r-project.org/web/packages/nwsrfsr/index.html) | [GitHub source](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfsr) | [Documentation](https://noaa-nwrfc.github.io/nwsrfs-hydro-models/r/)
-> - **Python (`nwsrfspy`):** [GitHub source](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfspy)
+> - **Python (`nwsrfspy`):** [PyPI](https://pypi.org/project/nwsrfspy/) | [GitHub source](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfspy) | [Documentation](https://noaa-nwrfc.github.io/nwsrfs-hydro-models/python/)
 >
 > See [ARCHIVAL_NOTES.md](ARCHIVAL_NOTES.md) for a detailed record of the dependency reduction, bug fixes, optimizations, and validation performed for the archival release.
 
@@ -175,7 +175,7 @@ Rscript run-controller.R --dir runs/1zone --objfun kge_NULL --basin FSSO3 --seed
 
 - One basin is calibrated per invocation. Multiple basins can run concurrently by passing `--num_cores <#>` to each process.
 - Repeated runs write to sequentially numbered output directories (`results_por_01`, `results_por_02`, ...).
-- `--overwrite` (or `-ov`) overwrites the first existing results directory (`_01`) instead of incrementing.
+- `--overwrite` (or `-ov`) replaces only `_01` for the selected POR or CV fold. The controller backs up the previous directory immediately before replacement and restores it if the final rename fails. A forced shutdown can leave hidden `.tmp_results_*` or `.backup_results_*` directories. If `_01` is missing, inspect the matching backup and restore it before rerunning.
 - `--seed <int>` sets deterministic, independent L'Ecuyer-CMRG streams across the master and all worker processes (matching `--seed` and `--num_cores` replays the exact run across FORK and PSOCK). When omitted, a random integer seed is generated and logged in `run_settings.txt` so any run can be replayed afterward.
 - Standard calibration uses 5,000 iterations (2,500 with `--lite`). `--iterations` exists only for smoke testing and will not produce a converged calibration.
 - Increasing `--num_cores` explores more candidate trajectories per check-in rather than reducing wall time linearly.
@@ -246,7 +246,7 @@ Rscript cv-plots.R --dir runs/2zone --basins WGCM8 SAKW1 --seed 42
 
 **Notes:**
 
-- When multiple POR or CV runs exist for a fold, the run with the highest monthly NKGE sum is selected.
+- For each CV fold, the run with the highest combined sum of monthly NKGE across calibration and validation wins. An exact tie goes to the run with the higher calibration-period sum. If both sums tie, the first run in the directory listing wins.
 - Resampling (labeled "Stationary Bootstrapping" on the CV plot to match the published figures) draws `x` distinct water years without replacement from POR (`x` = rounded mean CV fold length) for a fixed total of `--n_boot` draws (default 8,000), split evenly across workers so total draws do not vary with core count.
 
 ## Additional Info

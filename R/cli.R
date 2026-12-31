@@ -353,3 +353,39 @@ merge_by_date <- function(x, y, by, all = FALSE, all.x = all, all.y = all, sort 
   rownames(out) <- NULL
   out
 }
+
+# Publish a completed run using same-parent renames. Keep the backup if even
+# rollback fails, and defer R interrupts across the two renames.
+publish_results <- function(stage, target, overwrite) {
+  backup <- NULL
+  if (file.exists(target)) {
+    if (!overwrite || !dir.exists(target)) {
+      stop("Results path already exists: ", target, call. = FALSE)
+    }
+    backup <- tempfile(paste0(".backup_", basename(target), "_"), dirname(target))
+  }
+
+  suspendInterrupts({
+    if (!is.null(backup) && !file.rename(target, backup)) {
+      stop("Cannot back up existing results: ", target, call. = FALSE)
+    }
+    published <- FALSE
+    tryCatch({
+      if (file.exists(target) || !file.rename(stage, target)) {
+        stop("Cannot publish results to ", target, call. = FALSE)
+      }
+      published <- TRUE
+    }, finally = {
+      if (!published && !is.null(backup)) {
+        if (file.exists(target) || !suppressWarnings(file.rename(backup, target))) {
+          stop("Rollback failed. Previous results remain at ", backup, call. = FALSE)
+        }
+      }
+    })
+  })
+
+  if (!is.null(backup) && unlink(backup, recursive = TRUE, expand = FALSE) != 0L) {
+    warning("Published results but could not remove backup: ", backup, call. = FALSE)
+  }
+  invisible(target)
+}

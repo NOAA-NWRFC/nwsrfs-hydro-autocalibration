@@ -5,11 +5,29 @@
 #
 # Dependencies: base R, R/cli.R, and R/metrics.R.
 #
-# Every bootstrap metric (NNSE, NPBIAS, NKGE using KGE 2009, and R2 = rPearson^2)
-# is an exact function of six additive sums over paired non-NA (sim, obs) rows.
-# Precomputing those six centered sums per water year (and per water-year x month)
-# once reduces 8,000 stationary bootstrap draws from ~27 s of dplyr pipelines to
-# under 1 s while agreeing with direct metric evaluation to ~1e-13.
+# Precompute additive statistics for paired observations by water year and
+# water year x month. Each bootstrap draw then needs only column sums.
+
+#' Eligible timestamps on the full POR simulation grid, before splitting into folds.
+cv_scoring_grid <- function(por_inst) {
+  days <- sort(unique(make_date_key(por_inst)))
+  steps <- sort(unique(make_date_key(por_inst, c("year", "month", "day", "hour"))))
+  list(daily = days[-seq_len(365L)], inst = steps[-seq_len(365L * 4L)])
+}
+
+cv_after_warmup <- function(df, grid, instantaneous = FALSE) {
+  if (instantaneous) {
+    keep <- make_date_key(df, c("year", "month", "day", "hour")) %in% grid$inst
+  } else {
+    keep <- make_date_key(df) %in% grid$daily
+  }
+  df[keep, , drop = FALSE]
+}
+
+cv_high_flow_threshold <- function(observed, grid, instantaneous) {
+  eligible <- cv_after_warmup(observed, grid, instantaneous)
+  stats::quantile(eligible$flow_cfs, 0.95, na.rm = TRUE, names = FALSE)
+}
 
 #' Compute the four normalized CV metrics (nnse, npbias, nkge, R2) directly from vectors.
 cv_four_metrics <- function(sim, obs) {
@@ -25,16 +43,16 @@ cv_four_metrics <- function(sim, obs) {
   )
 }
 
-#' Build a 6-column matrix of centered additive sums indexed by water-year pool.
+#' Build a matrix of additive statistics indexed by water-year pool.
 #'
-#' Columns are: n, sum_ds, sum_do, sum_ds2, sum_do2, sum_dso, where
-#' ds = sim - c_s and do = obs - c_o. Centering by global means c_s, c_o avoids
-#' catastrophic cancellation while keeping sums strictly additive across subsets.
+#' Columns are: n, sum_ds, sum_do, sum_ds2, sum_do2, sum_dso, sum_obs, where
+#' ds = sim - c_s and do = obs - c_o. Keep the raw observed total so that a dry
+#' subset remains exactly zero even when the full record includes wet years.
 precompute_wy_suffstats <- function(sim, obs, wyear, wy_pool) {
   keep <- !is.na(sim) & !is.na(obs) & (wyear %in% wy_pool)
   n_wy <- length(wy_pool)
-  mat <- matrix(0, nrow = n_wy, ncol = 6L)
-  colnames(mat) <- c("n", "sum_ds", "sum_do", "sum_ds2", "sum_do2", "sum_dso")
+  mat <- matrix(0, nrow = n_wy, ncol = 7L)
+  colnames(mat) <- c("n", "sum_ds", "sum_do", "sum_ds2", "sum_do2", "sum_dso", "sum_obs")
 
   if (!any(keep)) {
     return(list(mat = mat, c_s = 0, c_o = 0))
@@ -49,8 +67,8 @@ precompute_wy_suffstats <- function(sim, obs, wyear, wy_pool) {
   ds <- s - c_s
   do <- o - c_o
 
-  # Aggregate all 6 columns in one C-level rowsum call
-  raw <- cbind(1, ds, do, ds * ds, do * do, ds * do)
+  # Aggregate all columns in one C-level rowsum call
+  raw <- cbind(1, ds, do, ds * ds, do * do, ds * do, o)
   agg <- rowsum(raw, wy_idx, reorder = TRUE)
   mat[as.integer(rownames(agg)), ] <- agg
 
@@ -63,7 +81,8 @@ precompute_wy_suffstats <- function(sim, obs, wyear, wy_pool) {
 #' to machine precision (including pbias's `round(..., 1)` convention).
 metrics_from_suffstats <- function(sums, c_s, c_o) {
   n <- sums[1L]
-  if (n < 2) {
+  # Reconstructing a zero mean from centered values can leave a tiny residual.
+  if (n < 2 || sums[7L] == 0) {
     return(c(nnse = NA_real_, npbias = NA_real_, nkge = NA_real_, R2 = NA_real_))
   }
   s_ds <- sums[2L]

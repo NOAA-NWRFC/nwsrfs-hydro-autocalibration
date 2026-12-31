@@ -80,6 +80,14 @@ split_boot_counts <- function(total, n_workers) {
   counts[counts > 0L]
 }
 
+monthly_nkge_sum <- function(df) {
+  if (!nrow(df)) return(NA_real_)
+  sum(vapply(unique(df$month), function(m) {
+    sm <- df[df$month == m, , drop = FALSE]
+    1 / (2 - KGE(sm$sim_flow_cfs, sm$flow_cfs))
+  }, numeric(1L)))
+}
+
 process_basin_cv <- function(basin, basin_seed) {
   cat(basin, "\n")
 
@@ -139,6 +147,9 @@ process_basin_cv <- function(basin, basin_seed) {
   }
 
   logic_inst <- !grepl("_NULL$", unique(obj_fun_check)[1L])
+  # Postprocessing retains the full forcing timeline in the POR six-hour file,
+  # including simulation steps without an observed flow.
+  grid <- cv_scoring_grid(read_csv_df(file.path(basin_dir, por_results_dir[1L], "optimal_6hr_inst.csv")))
 
   #########################################
   # Identify best performing CV and POR runs
@@ -149,69 +160,58 @@ process_basin_cv <- function(basin, basin_seed) {
     fold_results_dir <- grep(paste0("_cv_", fold, "_"), cv_results_dir, fixed = TRUE, value = TRUE)
     for (fold_run in fold_results_dir) {
       calib <- read_csv_df(file.path(basin_dir, fold_run, "optimal_daily.csv"))
-      calib <- calib[-seq_len(366L), , drop = FALSE]
       if ("imputed" %in% names(calib)) calib$imputed <- NULL
-      calib$period <- "calb"
-      calib$run <- fold_run
-      calib$fold <- fold
+      calib$period <- rep("calb", nrow(calib))
+      calib$run <- rep(fold_run, nrow(calib))
+      calib$fold <- rep(fold, nrow(calib))
 
       valid <- read_csv_df(file.path(basin_dir, fold_run, "validation_daily.csv"))
       if ("imputed" %in% names(valid)) valid$imputed <- NULL
-      valid$period <- "valid"
-      valid$run <- fold_run
-      valid$fold <- fold
-      if (identical(fold, "1")) {
-        valid <- valid[-seq_len(366L), , drop = FALSE]
-      }
+      valid$period <- rep("valid", nrow(valid))
+      valid$run <- rep(fold_run, nrow(valid))
+      valid$fold <- rep(fold, nrow(valid))
       cv_results_runs_list[[fold_run]] <- rbind(calib, valid)
     }
   }
-  cv_results_runs <- rbind_dfs(cv_results_runs_list)
+  cv_results_runs <- cv_after_warmup(rbind_dfs(cv_results_runs_list), grid)
 
   # Select best run per fold by sum of monthly NKGE across calibration + validation periods
   cv_results_best <- character(length(unique_cv))
   for (k in seq_along(unique_cv)) {
     f <- unique_cv[k]
-    f_runs <- unique(cv_results_runs$run[cv_results_runs$fold == f])
+    f_runs <- grep(paste0("_cv_", f, "_"), cv_results_dir, fixed = TRUE, value = TRUE)
     scores <- vapply(f_runs, function(r_name) {
       sub_r <- cv_results_runs[cv_results_runs$fold == f & cv_results_runs$run == r_name, , drop = FALSE]
-      tot <- 0
-      for (per in unique(sub_r$period)) {
-        sp <- sub_r[sub_r$period == per, , drop = FALSE]
-        for (m in unique(sp$month)) {
-          sm <- sp[sp$month == m, , drop = FALSE]
-          tot <- tot + 1 / (2 - KGE(sm$sim_flow_cfs, sm$flow_cfs))
-        }
-      }
-      tot
-    }, numeric(1L))
-    finite_idx <- which(is.finite(scores))
+      cal <- monthly_nkge_sum(sub_r[sub_r$period == "calb", , drop = FALSE])
+      val <- monthly_nkge_sum(sub_r[sub_r$period == "valid", , drop = FALSE])
+      c(total = cal + val, calibration = cal)
+    }, numeric(2L))
+    totals <- scores["total", ]
+    finite_idx <- which(is.finite(totals))
     if (length(finite_idx) == 0L) {
       cat("\t!!Skipping ", basin, " as CV fold ", f, " has no finite KGE score!!\n", sep = "")
       return(invisible(NULL))
     }
-    cv_results_best[k] <- f_runs[finite_idx[which.max(scores[finite_idx])]]
+    # For equal totals prefer higher calibration NKGE, then the first listed run.
+    tied <- finite_idx[totals[finite_idx] == max(totals[finite_idx])]
+    cv_results_best[k] <- f_runs[tied[which.max(scores["calibration", tied])]]
   }
   cv_results_runs_best <- cv_results_runs[cv_results_runs$run %in% cv_results_best, , drop = FALSE]
   rownames(cv_results_runs_best) <- NULL
 
   por_results_runs_list <- lapply(por_results_dir, function(por_run) {
     calib <- read_csv_df(file.path(basin_dir, por_run, "optimal_daily.csv"))
-    calib <- calib[-seq_len(366L), , drop = FALSE]
     if ("imputed" %in% names(calib)) calib$imputed <- NULL
-    calib$period <- "calb"
-    calib$run <- por_run
+    calib$period <- rep("calb", nrow(calib))
+    calib$run <- rep(por_run, nrow(calib))
     calib
   })
-  por_results_runs <- rbind_dfs(por_results_runs_list)
+  por_results_runs <- cv_after_warmup(rbind_dfs(por_results_runs_list), grid)
 
   por_run_names <- unique(por_results_runs$run)
   por_scores <- vapply(por_run_names, function(r_name) {
     sub_r <- por_results_runs[por_results_runs$run == r_name, , drop = FALSE]
-    sum(vapply(unique(sub_r$month), function(m) {
-      sm <- sub_r[sub_r$month == m, , drop = FALSE]
-      1 / (2 - KGE(sm$sim_flow_cfs, sm$flow_cfs))
-    }, numeric(1L)))
+    monthly_nkge_sum(sub_r)
   }, numeric(1L))
   por_finite_idx <- which(is.finite(por_scores))
   if (length(por_finite_idx) == 0L) {
@@ -228,16 +228,6 @@ process_basin_cv <- function(basin, basin_seed) {
   cat("\tUsing the following CV best runs: ", paste(cv_results_best, collapse = ", "), "\n")
   cat("\tUsing the following POR best run: ", por_results_best, "\n\n")
 
-  # Only perform --cleanup after both CV and POR winners are verified valid
-  if (delete_dir) {
-    for (d_dir in setdiff(cv_results_dir, cv_results_best)) {
-      unlink(file.path(basin_dir, d_dir), recursive = TRUE, force = TRUE)
-    }
-    for (d_dir in setdiff(por_results_dir, por_results_best)) {
-      unlink(file.path(basin_dir, d_dir), recursive = TRUE, force = TRUE)
-    }
-  }
-
   #########################################
   # Format 95th percentile stats
   #########################################
@@ -247,8 +237,7 @@ process_basin_cv <- function(basin, basin_seed) {
     paste0(if (logic_inst) "flow_instantaneous_" else "flow_daily_", basin, ".csv")
   )
   peak_df <- read_csv_df(peak_file)
-  peak_wy <- ifelse(peak_df$month >= 10L, peak_df$year + 1L, peak_df$year)
-  peak_th <- stats::quantile(peak_df$flow_cfs[peak_wy > 1981L], 0.95, na.rm = TRUE, names = FALSE)
+  peak_th <- cv_high_flow_threshold(peak_df, grid, instantaneous = logic_inst)
 
   if (logic_inst) {
     cv_95_list <- vector("list", length(unique_cv))
@@ -256,8 +245,8 @@ process_basin_cv <- function(basin, basin_seed) {
       fold <- unique_cv[k]
       fold_run <- cv_results_best[k]
       subdaily_valid <- read_csv_df(file.path(basin_dir, fold_run, "validation_6hr_inst.csv"))
-      wy_v <- ifelse(subdaily_valid$month >= 10L, subdaily_valid$year + 1L, subdaily_valid$year)
-      keep <- wy_v > 1981L & !is.na(subdaily_valid$flow_cfs) & subdaily_valid$flow_cfs >= peak_th
+      subdaily_valid <- cv_after_warmup(subdaily_valid, grid, instantaneous = TRUE)
+      keep <- which(subdaily_valid$flow_cfs >= peak_th)
       subdaily_valid <- subdaily_valid[keep, , drop = FALSE]
       n_sub <- nrow(subdaily_valid)
       subdaily_valid$period <- rep("valid", n_sub)
@@ -268,14 +257,13 @@ process_basin_cv <- function(basin, basin_seed) {
     cv_results_runs_best_95th <- rbind_dfs(cv_95_list)
 
     por_results_runs_best_95th <- read_csv_df(file.path(basin_dir, por_results_best, "optimal_6hr_inst.csv"))
+    por_results_runs_best_95th <- cv_after_warmup(por_results_runs_best_95th, grid, instantaneous = TRUE)
     por_results_runs_best_95th$wyear <- ifelse(
       por_results_runs_best_95th$month >= 10L,
       por_results_runs_best_95th$year + 1L,
       por_results_runs_best_95th$year
     )
-    keep_por95 <- por_results_runs_best_95th$wyear > 1981L &
-      !is.na(por_results_runs_best_95th$flow_cfs) &
-      por_results_runs_best_95th$flow_cfs >= peak_th
+    keep_por95 <- which(por_results_runs_best_95th$flow_cfs >= peak_th)
     por_results_runs_best_95th <- por_results_runs_best_95th[keep_por95, , drop = FALSE]
     n_por95 <- nrow(por_results_runs_best_95th)
     por_results_runs_best_95th$period <- rep("calb", n_por95)
@@ -283,12 +271,12 @@ process_basin_cv <- function(basin, basin_seed) {
     rownames(por_results_runs_best_95th) <- NULL
   } else {
     cv_results_runs_best_95th <- cv_results_runs_best[
-      !is.na(cv_results_runs_best$flow_cfs) & cv_results_runs_best$flow_cfs >= peak_th,
+      which(cv_results_runs_best$flow_cfs >= peak_th),
       ,
       drop = FALSE
     ]
     por_results_runs_best_95th <- por_results_runs_best[
-      !is.na(por_results_runs_best$flow_cfs) & por_results_runs_best$flow_cfs >= peak_th,
+      which(por_results_runs_best$flow_cfs >= peak_th),
       ,
       drop = FALSE
     ]
@@ -316,6 +304,11 @@ process_basin_cv <- function(basin, basin_seed) {
     drop = FALSE
   ]
   cv_avg_length <- as.integer(round(mean(as.numeric(table(cv_wy_sub$fold))), 0))
+
+  if (!is.finite(cv_avg_length) || cv_avg_length < 1L) {
+    cat("\t!!Skipping ", basin, " as no complete post-warmup water years are available for bootstrap!!\n", sep = "")
+    return(invisible(NULL))
+  }
 
   bs_stats <- prepare_bootstrap_stats(
     sim_daily = por_results_runs_best,
@@ -385,6 +378,15 @@ process_basin_cv <- function(basin, basin_seed) {
     filepath = out_png
   )
   cat("\t", out_png, " saved\n", sep = "")
+  # Only perform --cleanup after both CV and POR winners are verified valid
+  if (delete_dir) {
+    for (d_dir in setdiff(cv_results_dir, cv_results_best)) {
+      unlink(file.path(basin_dir, d_dir), recursive = TRUE, force = TRUE)
+    }
+    for (d_dir in setdiff(por_results_dir, por_results_best)) {
+      unlink(file.path(basin_dir, d_dir), recursive = TRUE, force = TRUE)
+    }
+  }
   invisible(out_png)
 }
 
