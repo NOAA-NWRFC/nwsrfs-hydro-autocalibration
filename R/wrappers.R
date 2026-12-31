@@ -99,208 +99,6 @@ inst_to_ave <- function(forcing, sim_flow_cfs, agg_to_daily = FALSE) {
   }
 }
 
-#' Precompute invariant indexing structures for fast repeated model_wrapper() calls.
-#'
-#' All parameter-name mappings, CU parameter mirroring indices, daily aggregation
-#' indices, and observation-to-simulation timestamp alignments are fixed across
-#' an entire calibration run. Precomputing them once removes per-iteration merges,
-#' sorting, and data.frame reshaping from the optimizer hot loop.
-prepare_model_context <- function(p_names, dt_hours, default_pars, obs_daily, obs_inst,
-                                  forcing_raw, upflow, obj_fun, n_zones, cu_zones,
-                                  obj_funs_env = NULL) {
-  base_pars <- as.data.frame(default_pars, stringsAsFactors = FALSE)
-  base_pars$p_name <- paste0(base_pars$name, "_", base_pars$zone)
-  base_pars <- base_pars[order(base_pars$zone, base_pars$name), , drop = FALSE]
-  rownames(base_pars) <- NULL
-
-  has_cu <- length(cu_zones) > 0L
-  zone1_name <- names(forcing_raw)[1L]
-
-  # Build the canonical post-CU parameter table layout once so per-iteration
-  # updates only copy the numeric `value` vector.
-  if (has_cu) {
-    pars_template <- update_cu_params(base_pars, zone1_name, cu_zones)
-  } else {
-    pars_template <- base_pars
-  }
-  base_values <- as.numeric(pars_template$value)
-
-  # Direct map from candidate vector `p` -> rows of pars_template
-  p_map <- match(pars_template$p_name, p_names)
-  par_rows <- which(!is.na(p_map))
-  par_src <- p_map[par_rows]
-
-  # For CU zones, mirror zone1 rows (except zone_area, peadj_*, type == "consuse")
-  cu_dst_idx <- integer(0L)
-  cu_src_idx <- integer(0L)
-  if (has_cu) {
-    z1_rows <- which(pars_template$zone == zone1_name)
-    z1_names <- pars_template$name[z1_rows]
-    for (cu_z in cu_zones) {
-      dst <- which(
-        pars_template$zone == cu_z &
-          pars_template$type != "consuse" &
-          pars_template$name != "zone_area" &
-          substr(pars_template$name, 1L, 6L) != "peadj_"
-      )
-      src <- z1_rows[match(pars_template$name[dst], z1_names)]
-      keep <- !is.na(src)
-      cu_dst_idx <- c(cu_dst_idx, dst[keep])
-      cu_src_idx <- c(cu_src_idx, src[keep])
-    }
-  }
-
-  # Precompute daily aggregation groups in sorted (year, month, day) order
-  f1 <- forcing_raw[[1L]]
-  n_inst <- nrow(f1)
-  day_key <- as.integer(f1$year) * 10000L + as.integer(f1$month) * 100L + as.integer(f1$day)
-  uniq_days <- sort(unique(day_key))
-  n_days <- length(uniq_days)
-  day_id <- match(day_key, uniq_days)
-  day_counts <- tabulate(day_id, nbins = n_days)
-  first_of_day <- match(uniq_days, day_key)
-
-  sim_daily_dates <- data.frame(
-    year = f1$year[first_of_day],
-    month = f1$month[first_of_day],
-    day = f1$day[first_of_day],
-    .day_idx = seq_len(n_days),
-    stringsAsFactors = FALSE
-  )
-
-  # Align daily observations once and always exclude the 1-year (365-day) cold-start
-  # warmup by simulation day index (never silently calibrate against warmup).
-  aligned_daily <- merge_by_date(sim_daily_dates, obs_daily, by = c("year", "month", "day"))
-  warmup_daily <- 365L
-  aligned_daily <- aligned_daily[aligned_daily$.day_idx > warmup_daily, , drop = FALSE]
-  daily_sim_idx <- aligned_daily$.day_idx
-  results_daily_template <- aligned_daily[, setdiff(names(aligned_daily), ".day_idx"), drop = FALSE]
-  # Match original column order: year, month, day, sim_flow_cfs, flow_cfs, ...
-  other_cols <- setdiff(names(results_daily_template), c("year", "month", "day"))
-  results_daily_template$sim_flow_cfs <- numeric(nrow(results_daily_template))
-  if (nrow(results_daily_template) > 0L) results_daily_template$sim_flow_cfs[] <- NA_real_
-  results_daily_template <- results_daily_template[, c("year", "month", "day", "sim_flow_cfs", other_cols), drop = FALSE]
-  rownames(results_daily_template) <- NULL
-
-  # Align instantaneous observations once and always exclude the 1-year warmup by sim step
-  warmup_inst <- as.integer(365L * (24L / dt_hours))
-  if (!is.null(obs_inst)) {
-    sim_inst_dates <- data.frame(
-      year = f1$year,
-      month = f1$month,
-      day = f1$day,
-      hour = f1$hour,
-      .inst_idx = seq_len(n_inst),
-      stringsAsFactors = FALSE
-    )
-    aligned_inst <- merge_by_date(sim_inst_dates, obs_inst, by = c("year", "month", "day", "hour"))
-    aligned_inst <- aligned_inst[aligned_inst$.inst_idx > warmup_inst, , drop = FALSE]
-    inst_sim_idx <- aligned_inst$.inst_idx
-    results_inst_template <- aligned_inst[, setdiff(names(aligned_inst), ".inst_idx"), drop = FALSE]
-    other_inst <- setdiff(names(results_inst_template), c("year", "month", "day", "hour"))
-    results_inst_template$sim_flow_cfs <- numeric(nrow(results_inst_template))
-    if (nrow(results_inst_template) > 0L) results_inst_template$sim_flow_cfs[] <- NA_real_
-    results_inst_template <- results_inst_template[, c("year", "month", "day", "hour", "sim_flow_cfs", other_inst), drop = FALSE]
-    rownames(results_inst_template) <- NULL
-  } else {
-    inst_sim_idx <- NULL
-    results_inst_template <- NULL
-  }
-
-  # Reject insufficient post-warmup observations for active objective components
-  # while allowing unused (NULL) components to remain empty.
-  if (!is.null(obj_fun) && nzchar(obj_fun)) {
-    uses_daily <- !grepl("^NULL_", obj_fun)
-    uses_inst <- !grepl("_NULL$", obj_fun)
-    if (uses_daily) {
-      n_obs_daily <- if ("flow_cfs" %in% names(results_daily_template)) {
-        sum(!is.na(results_daily_template$flow_cfs))
-      } else {
-        nrow(results_daily_template)
-      }
-      if (n_obs_daily <= 1L) {
-        stop(
-          "Insufficient post-warmup daily observations (", n_obs_daily,
-          ") after excluding the ", warmup_daily, "-day warmup period",
-          call. = FALSE
-        )
-      }
-    }
-    if (uses_inst) {
-      n_obs_inst <- if (!is.null(results_inst_template) && "flow_cfs" %in% names(results_inst_template)) {
-        sum(!is.na(results_inst_template$flow_cfs))
-      } else if (!is.null(results_inst_template)) {
-        nrow(results_inst_template)
-      } else {
-        0L
-      }
-      if (n_obs_inst <= 1L) {
-        stop(
-          "Insufficient post-warmup instantaneous observations (", n_obs_inst,
-          ") after excluding the ", warmup_daily, "-day warmup period",
-          call. = FALSE
-        )
-      }
-    }
-  }
-
-  # CU daily input template (sorted by year, month, day)
-  cu_daily_template <- if (has_cu) {
-    data.frame(
-      year = sim_daily_dates$year,
-      month = sim_daily_dates$month,
-      day = sim_daily_dates$day,
-      flow = NA_real_,
-      pet = NA_real_,
-      stringsAsFactors = FALSE
-    )
-  } else {
-    NULL
-  }
-
-  # Plain data.frames for forcing_raw / upflow
-  forcing_df <- lapply(forcing_raw, function(x) as.data.frame(x, stringsAsFactors = FALSE))
-  upflow_df <- if (!is.null(upflow)) {
-    lapply(upflow, function(x) as.data.frame(x, stringsAsFactors = FALSE))
-  } else {
-    NULL
-  }
-
-  obj_fun_fn <- if (!is.null(obj_funs_env)) {
-    obj_funs_env[[paste0(obj_fun, "_obj")]]
-  } else {
-    NULL
-  }
-
-  list(
-    dt_hours = dt_hours,
-    n_zones = n_zones,
-    cu_zones = cu_zones,
-    has_cu = has_cu,
-    n_cu_zones = length(cu_zones),
-    has_upflow = !is.null(upflow_df),
-    obj_fun = obj_fun,
-    obj_fun_fn = obj_fun_fn,
-    pars_template = pars_template,
-    base_values = base_values,
-    par_rows = par_rows,
-    par_src = par_src,
-    cu_dst_idx = cu_dst_idx,
-    cu_src_idx = cu_src_idx,
-    forcing_raw = forcing_df,
-    upflow = upflow_df,
-    n_inst = n_inst,
-    n_days = n_days,
-    day_id = day_id,
-    day_counts = day_counts,
-    daily_sim_idx = daily_sim_idx,
-    results_daily_template = results_daily_template,
-    inst_sim_idx = inst_sim_idx,
-    results_inst_template = results_inst_template,
-    cu_daily_template = cu_daily_template
-  )
-}
-
 validate_objective_score <- function(score, require_finite = TRUE) {
   # A custom objective may return bare NA (logical) for an invalid candidate.
   if (!require_finite && is.logical(score) && length(score) == 1L && is.na(score)) {
@@ -354,7 +152,8 @@ prepare_candidate_context <- function(model, basin_dir, obj_fun, obj_funs_env, f
   masks <- derive_scoring_masks(model$grid, model$dt_hours, daily$date, baseline,
                                 obs_daily, obs_inst, fold_keys, obj_fun)
   day_cols <- c("year", "month", "day")
-  list(baseline = baseline, mapping = mapping, objective = objective, masks = masks, basin = basin,
+  list(baseline = baseline, mapping = mapping, objective = objective, objective_name = obj_fun,
+       masks = masks, basin = basin,
        daily = candidate_flow_template(daily[day_cols], masks$daily, obs_daily),
        instantaneous = if (is.null(obs_inst)) NULL else
          candidate_flow_template(model$grid, masks$instantaneous, obs_inst))
@@ -456,206 +255,6 @@ evaluate_candidate <- function(candidate, ctx, return_flow = FALSE) {
   c(obj_fun = validate_objective_score(score, require_finite = FALSE))
 }
 
-#' Evaluate the NWSRFS model chain for candidate parameter vector `p`.
-#'
-#' When `ctx` (from `prepare_model_context()`) is provided, uses precomputed
-#' index maps to avoid per-iteration merges and copies. When `ctx` is omitted,
-#' builds it on the fly for convenience.
-model_wrapper <- function(p, p_names = NULL, dt_hours = 6, default_pars = NULL,
-                          obs_daily = NULL, obs_inst = NULL,
-                          forcing_raw = NULL, upflow = NULL, obj_fun = NULL,
-                          n_zones = NULL, cu_zones = character(0L),
-                          return_flow = FALSE, ctx = NULL, obj_funs_env = NULL) {
-  if (is.null(ctx)) {
-    ctx <- prepare_model_context(
-      p_names = p_names, dt_hours = dt_hours, default_pars = default_pars,
-      obs_daily = obs_daily, obs_inst = obs_inst,
-      forcing_raw = forcing_raw, upflow = upflow, obj_fun = obj_fun,
-      n_zones = n_zones, cu_zones = cu_zones, obj_funs_env = obj_funs_env
-    )
-  }
-
-  # 1. Update parameters (and mirror zone 1 -> CU zones) in O(n_pars)
-  vals <- ctx$base_values
-  vals[ctx$par_rows] <- unname(p[ctx$par_src])
-  if (ctx$has_cu && length(ctx$cu_dst_idx) > 0L) {
-    vals[ctx$cu_dst_idx] <- vals[ctx$cu_src_idx]
-  }
-  pars <- ctx$pars_template
-  pars$value <- vals
-
-  # 2. Forcing adjustment
-  if (ctx$n_zones > 0L) {
-    forcing_adj <- nwsrfsr::fa_nwrfc(ctx$dt_hours, ctx$forcing_raw, pars)
-  } else {
-    forcing_adj <- ctx$forcing_raw
-  }
-
-  # 3. Core hydrologic model chain
-  if (!ctx$has_upflow) {
-    # Includes chanloss but not consuse
-    sim <- nwsrfsr::sac_snow_uh(ctx$dt_hours, forcing_adj, pars)
-  } else if (ctx$n_zones == 0L) {
-    sim <- nwsrfsr::lagk(ctx$dt_hours, ctx$upflow, pars)
-    sim <- nwsrfsr::chanloss(sim, forcing_adj, ctx$dt_hours, pars)
-  } else {
-    # Includes chanloss but not consuse
-    sim <- nwsrfsr::sac_snow_uh_lagk(ctx$dt_hours, forcing_adj, ctx$upflow, pars)
-  }
-
-  # 4. 6-hour instantaneous -> 6-hour period average
-  n <- ctx$n_inst
-  ave <- if (n >= 2L) {
-    c((sim[-n] + sim[-1L]) * 0.5, NA_real_)
-  } else {
-    sim
-  }
-  if (n >= 2L) {
-    if (!anyNA(sim)) {
-      ave[n] <- ave[n - 1L]
-    } else {
-      ave <- fill_na_locf(ave)
-    }
-  }
-
-  # 5. Daily aggregation (and consumptive use adjustment if present)
-  day_id <- ctx$day_id
-  sim_daily_vec <- as.numeric(rowsum(ave, day_id, reorder = TRUE)) / ctx$day_counts
-  sim_inst_vec <- sim
-
-  if (ctx$has_cu) {
-    # To match CHPS, PET is shifted back by one step so it falls in the previous day
-    pet_raw <- forcing_adj[[1L]]$pet_mm
-    pet_shifted <- if (n >= 2L) c(pet_raw[-1L], NA_real_) else pet_raw
-    if (n >= 2L) {
-      if (!anyNA(pet_raw)) {
-        pet_shifted[n] <- pet_raw[n]
-      } else {
-        pet_shifted <- fill_na_locf(pet_shifted)
-      }
-    }
-
-    cu_in <- ctx$cu_daily_template
-    cu_in$flow <- sim_daily_vec
-    cu_in$pet <- as.numeric(rowsum(pet_shifted, day_id, reorder = TRUE))
-
-    cu_out <- nwsrfsr::consuse(cu_in, pars)
-
-    if (ctx$n_cu_zones > 1L) {
-      # Each CONSUSE zone's qadj includes the full basin qnat (qadj = qnat + qrfout - qdiv).
-      # Sum net diversions (qdiv - qrfout) across CU zones and subtract from qnat once.
-      cu_all <- rbind_dfs(cu_out)
-      cu_key <- make_date_key(cu_all, c("year", "month", "day"))
-      in_key <- make_date_key(cu_in, c("year", "month", "day"))
-      gid <- match(cu_key, in_key)
-      cu_mat <- rowsum(
-        cbind(cu_all$qdiv, cu_all$qrfout),
-        gid,
-        reorder = TRUE,
-        na.rm = FALSE
-      )
-      out_idx <- as.integer(rownames(cu_mat))
-      cu_qnetdiv <- numeric(length(in_key))
-      cu_qnetdiv[out_idx] <- as.numeric(cu_mat[, 1L] - cu_mat[, 2L])
-      cu_qadj <- sim_daily_vec - cu_qnetdiv
-    } else {
-      cu_qadj <- cu_out$qadj
-      cu_qnetdiv <- cu_out$qdiv - cu_out$qrfout
-    }
-
-    sim_daily_vec <- cu_qadj
-
-    # Apply daily net diversion to 6-hour instantaneous flows; to match CHPS the
-    # 00:00 value comes from the previous day (lag 1 step, fill first upward).
-    qnetdiv_6hr <- cu_qnetdiv[day_id]
-    if (n >= 2L) {
-      if (!anyNA(qnetdiv_6hr)) {
-        qnetdiv_6hr <- c(qnetdiv_6hr[1L], qnetdiv_6hr[-n])
-      } else {
-        qnetdiv_6hr <- fill_na_nocb(c(NA_real_, qnetdiv_6hr[-n]))
-      }
-    }
-    sim_inst_vec <- sim_inst_vec - qnetdiv_6hr
-  }
-
-  # 6. Assemble pre-aligned daily and instantaneous frames (warmup already stripped)
-  results_daily <- ctx$results_daily_template
-  results_daily$sim_flow_cfs <- sim_daily_vec[ctx$daily_sim_idx]
-
-  if (isTRUE(return_flow)) {
-    return(results_daily)
-  }
-
-  if (!is.null(ctx$results_inst_template)) {
-    results_inst <- ctx$results_inst_template
-    results_inst$sim_flow_cfs <- sim_inst_vec[ctx$inst_sim_idx]
-  } else {
-    results_inst <- NULL
-  }
-
-  obj_fun_fn <- ctx$obj_fun_fn
-  if (is.null(obj_fun_fn)) {
-    if (!exists("obj_funs", inherits = TRUE)) {
-      stop("obj_funs environment not found; pass obj_funs_env or load R/obj_fun.R", call. = FALSE)
-    }
-    obj_fun_fn <- get("obj_funs", inherits = TRUE)[[paste0(ctx$obj_fun, "_obj")]]
-  }
-  obj <- obj_fun_fn(results_daily, results_inst)
-
-  c(obj_fun = validate_objective_score(obj, require_finite = FALSE))
-}
-
-#' Run EDDS optimization for a basin.
-run_controller_edds <- function(lower, upper, basin, dt_hours, default_pars,
-                                obs_daily, obs_inst, forcing, upflow = NULL,
-                                obj_fun = "rmse", n_zones, cu_zones = character(0L),
-                                n_cores, lite = FALSE, t_iter = NULL,
-                                seed = NULL, r_dir = NULL, obj_funs_env) {
-  if (is.null(t_iter) || is.na(t_iter)) t_iter <- if (isTRUE(lite)) 2500L else 5000L
-
-  ctx <- prepare_model_context(
-    p_names = names(lower),
-    dt_hours = dt_hours,
-    default_pars = default_pars,
-    obs_daily = obs_daily,
-    obs_inst = obs_inst,
-    forcing_raw = forcing,
-    upflow = upflow,
-    obj_fun = obj_fun,
-    n_zones = n_zones,
-    cu_zones = cu_zones,
-    obj_funs_env = obj_funs_env
-  )
-  ctx$basin <- basin
-
-  # Probe the same masked, post-warmup records used by model_wrapper().
-  test_daily <- ctx$results_daily_template
-  test_inst <- ctx$results_inst_template
-  test_daily$sim_flow_cfs <- test_daily$flow_cfs + 1
-  if (!is.null(test_inst)) test_inst$sim_flow_cfs <- test_inst$flow_cfs + 1
-  tryCatch(
-    validate_objective_score(ctx$obj_fun_fn(test_daily, test_inst)),
-    error = function(e) {
-      stop("Objective Function had the following error, exiting: ", conditionMessage(e), call. = FALSE)
-    }
-  )
-
-  ep_dds(
-    p_bounds = data.frame(
-      name = names(lower),
-      min = unname(lower),
-      max = unname(upper),
-      stringsAsFactors = FALSE
-    ),
-    t_iter = as.integer(t_iter),
-    n_cores = as.integer(n_cores),
-    r = 0.2,
-    seed = seed,
-    r_dir = r_dir,
-    ctx = ctx
-  )
-}
-
 #' Compute the parallel check-in chunk length for EDDS given current and total iterations.
 edds_chunk_length <- function(i, t_iter) {
   if (t_iter == 5000L) {
@@ -680,6 +279,28 @@ edds_chunk_length <- function(i, t_iter) {
     }
   }
   as.integer(min(p_iter, t_iter - i))
+}
+
+# Source the evaluator and its dependencies relative to the controller.
+# This function is self-contained so it can run on a fresh PSOCK worker.
+initialize_edds_worker <- function(r_dir, ctx) {
+  for (module in c("cli.R", "metrics.R", "parameters.R", "wrappers.R")) {
+    sys.source(file.path(r_dir, module), envir = .GlobalEnv)
+  }
+  objectives <- load_obj_funs(r_dir, parent_env = .GlobalEnv)
+  ctx$objective <- objectives[[paste0(ctx$objective_name, "_obj")]]
+  if (!is.function(ctx$objective)) {
+    stop("Unknown worker objective function: ", ctx$objective_name, call. = FALSE)
+  }
+  assign(".worker_ctx", ctx, envir = .GlobalEnv)
+  invisible(NULL)
+}
+
+# Keep check-in dispatch outside ep_dds() so the worker reads its resident
+# context instead of serializing the controller's call frame for each chunk.
+worker_dds_ctx <- function(p_bounds, f_best, p_best, c_iter, t_iter, p_iter, r) {
+  dds(evaluate_candidate, p_bounds, f_best, p_best, c_iter, t_iter, p_iter, r,
+      ctx = get(".worker_ctx", envir = .GlobalEnv))
 }
 
 #' Evolving Dynamically Dimensioned Search (EDDS).
@@ -743,26 +364,15 @@ ep_dds <- function(ctx, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
   parallel::clusterSetRNGStream(cl = my_cluster, iseed = NULL)
   assign(".Random.seed", master_stream, envir = .GlobalEnv)
 
-  # Bootstrap workers using absolute paths (works on Windows PSOCK and from any cwd)
-  # Each worker loads its own copy of the objective function.
+  # Ship the model context once. Each worker loads and binds its own objective
+  # so the context carries no master-side function environment.
   ctx_ship <- ctx
-  ctx_ship$obj_fun_fn <- NULL
-  worker_init <- list(r_dir = r_dir, ctx = ctx_ship)
-  parallel::clusterExport(my_cluster, "worker_init", envir = environment())
-  parallel::clusterEvalQ(my_cluster, {
-    sys.source(file.path(worker_init$r_dir, "cli.R"), envir = .GlobalEnv)
-    sys.source(file.path(worker_init$r_dir, "metrics.R"), envir = .GlobalEnv)
-    assign("obj_funs", load_obj_funs(worker_init$r_dir, parent_env = .GlobalEnv), envir = .GlobalEnv)
-    sys.source(file.path(worker_init$r_dir, "wrappers.R"), envir = .GlobalEnv)
-    .worker_ctx <- worker_init$ctx
-    .worker_ctx$obj_fun_fn <- obj_funs[[paste0(.worker_ctx$obj_fun, "_obj")]]
-    assign(".worker_ctx", .worker_ctx, envir = .GlobalEnv)
-    NULL
-  })
+  ctx_ship$objective <- NULL
+  parallel::clusterCall(my_cluster, initialize_edds_worker, r_dir, ctx_ship)
 
   # Step 2: Establish a finite incumbent on the master stream before logging.
   basin <- if (is.null(ctx$basin)) "unknown" else ctx$basin
-  initial <- initialize_dds_best(model_wrapper, p_bounds, t_iter, basin, seed, ctx = ctx)
+  initial <- initialize_dds_best(evaluate_candidate, p_bounds, t_iter, basin, seed, ctx = ctx)
   i <- initial$retries
   p_best <- initial$p
   f_best <- initial$score
@@ -775,7 +385,7 @@ ep_dds <- function(ctx, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
   message("===============================================================================================")
   message("                                     Running optimization")
   message("===============================================================================================")
-  can_report_daily <- sum(is.finite(ctx$results_daily_template$flow_cfs)) >= 2L
+  can_report_daily <- sum(is.finite(ctx$daily$template$flow_cfs)) >= 2L
 
   log_progress <- function(iter_num, f_val, p_len, p_vec) {
     progress <- paste0(
@@ -784,7 +394,7 @@ ep_dds <- function(ctx, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
       "  Piter_Len:", format(as.integer(p_len), width = 6L, justify = "right")
     )
     if (can_report_daily) {
-      sim <- daily_diagnostic_pairs(model_wrapper(p_vec, return_flow = TRUE, ctx = ctx))
+      sim <- daily_diagnostic_pairs(evaluate_candidate(p_vec, ctx, return_flow = TRUE))
       if (nrow(sim) >= 2L) {
         if (iter_num == initial$retries) message("* Daily Flow Metrics Displayed")
         nse_best <- NSE(sim$sim_flow_cfs, sim$flow_cfs)
@@ -809,21 +419,6 @@ ep_dds <- function(ctx, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
   worker_rejections <- stats::setNames(rep(list(integer()), length(my_cluster)),
                                         paste0("worker_", seq_along(my_cluster)))
   bounds_slim <- p_bounds[, c("name", "min", "max"), drop = FALSE]
-
-  # Wrapper executed on workers when ctx is pre-exported
-  worker_dds_ctx <- function(p_bounds, f_best, p_best, c_iter, t_iter, p_iter, r) {
-    dds(
-      fn = model_wrapper,
-      p_bounds = p_bounds,
-      f_best = f_best,
-      p_best = p_best,
-      c_iter = c_iter,
-      t_iter = t_iter,
-      p_iter = p_iter,
-      r = r,
-      ctx = get(".worker_ctx", envir = .GlobalEnv)
-    )
-  }
 
   while (i < t_iter) {
     p_iter <- edds_chunk_length(i, t_iter)

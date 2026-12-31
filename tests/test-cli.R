@@ -2,6 +2,17 @@
 
 cat("\n=== test-cli.R ===\n")
 
+test_that("Controller help exposes timing and forcing adjustment options", {
+  controller <- file.path(REPO_ROOT, "run-controller.R")
+  help <- run_rscript(c(controller, "--help"))
+  expect_identical(help$status, 0L)
+  expect_true(any(grepl("--shift_sf", help$output, fixed = TRUE)))
+  expect_true(any(grepl("--forcing_adj", help$output, fixed = TRUE)))
+  invalid <- run_rscript(c(controller, "--forcing_adj", "all,pet"))
+  expect_true(invalid$status != 0L)
+  expect_true(any(grepl("forcing_adj must be all, none", invalid$output, fixed = TRUE)))
+})
+
 test_that("parse_cli_args handles flags, short aliases (-ov), --key=val, and multi-value nargs", {
   spec <- list(
     list(name = "overwrite", long = "--overwrite", short = "-ov", flag = TRUE, help = "Overwrite"),

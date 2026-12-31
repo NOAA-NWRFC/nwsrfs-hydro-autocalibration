@@ -27,6 +27,7 @@ R_DIR <- file.path(dirname(.script_dir), "R")
 source(file.path(R_DIR, "cli.R"))
 source(file.path(R_DIR, "cluster.R"))
 source(file.path(R_DIR, "metrics.R"))
+source(file.path(R_DIR, "wrappers.R"))
 
 failures <- 0L
 checks <- 0L
@@ -82,17 +83,10 @@ assign(".Random.seed", parallel::nextRNGStream(master_stream), envir = .GlobalEn
 parallel::clusterSetRNGStream(cl = my_cluster, iseed = NULL)
 assign(".Random.seed", master_stream, envir = .GlobalEnv)
 
-# Exact worker bootstrap performed by ep_dds() (absolute paths, zero box)
-r_dir_local <- R_DIR
-parallel::clusterExport(my_cluster, "r_dir_local", envir = environment())
+# Exercise the production bootstrap with a minimal scoring context.
 boot <- try(
-  parallel::clusterEvalQ(my_cluster, {
-    sys.source(file.path(r_dir_local, "cli.R"), envir = .GlobalEnv)
-    sys.source(file.path(r_dir_local, "metrics.R"), envir = .GlobalEnv)
-    assign("obj_funs", load_obj_funs(r_dir_local, parent_env = .GlobalEnv), envir = .GlobalEnv)
-    sys.source(file.path(r_dir_local, "wrappers.R"), envir = .GlobalEnv)
-    TRUE
-  }),
+  parallel::clusterCall(my_cluster, initialize_edds_worker, R_DIR,
+                        list(objective_name = "kge_NULL")),
   silent = TRUE
 )
 check(
@@ -109,7 +103,7 @@ worker_task <- function() {
     pid = Sys.getpid(),
     seed = globalenv()$.Random.seed,
     nse = NSE(sim, obs),
-    obj = obj_funs[["kge_NULL_obj"]](df, NULL),
+    obj = get(".worker_ctx", envir = .GlobalEnv)$objective(df, NULL),
     uh_ok = is.numeric(nwsrfsr::uh2p_get_scale(2, 6, 1))
   )
 }
