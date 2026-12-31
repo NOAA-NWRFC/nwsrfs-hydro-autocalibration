@@ -1,5 +1,72 @@
 # Time series and cross-validation inputs shared by calibration and postprocessing.
 
+# Clean one observed outlet series before alignment. The hour column identifies
+# instantaneous data. Retained rows carry all their original metadata and stay
+# in file order. The path identifies the source in diagnostics.
+clean_observed_outlet <- function(observations, basin, path) {
+  if (is.null(observations)) return(NULL)  # Instantaneous observations are optional.
+  required <- c("year", "month", "day", "flow_cfs")
+  if (!is.data.frame(observations) || !all(required %in% names(observations))) {
+    stop("Expected year, month, day and flow_cfs for basin ", basin, " in ", path,
+         call. = FALSE)
+  }
+  flow <- observations$flow_cfs
+  # Base R reads an entirely missing CSV column as logical.
+  if (!is.numeric(flow) && !(is.logical(flow) && all(is.na(flow)))) {
+    stop("Expected numeric flow_cfs for basin ", basin, " in ", path, call. = FALSE)
+  }
+  if (!nrow(observations)) return(observations)
+
+  # Use readable keys so duplicate selection and warning examples name the
+  # same dates. Include the hour only for instantaneous records.
+  keys <- sprintf("%04d-%02d-%02d", observations$year, observations$month, observations$day)
+  if ("hour" %in% names(observations)) {
+    keys <- paste0(keys, sprintf(" %02d:00", observations$hour))
+  }
+  negative <- !is.na(flow) & flow < 0
+  duplicate <- duplicated(keys)
+  if (!any(negative | duplicate)) return(observations)
+
+  # A negative value must be missing before choosing which duplicate to keep.
+  # Use a strict comparison with zero so an observed zero remains eligible.
+  flow[negative] <- NA
+  kept <- which(!duplicate)  # The first row provides the metadata for all-missing keys.
+  conflicts <- list()
+  if (any(duplicate)) {
+    valid <- which(!is.na(flow))
+    preferred <- valid[match(keys[kept], keys[valid])]
+    has_value <- !is.na(preferred)
+    kept[has_value] <- preferred[has_value]  # Match chooses the first valid row in file order.
+    kept <- sort(kept)  # A later valid row can follow another key's retained row.
+
+    # Inspect only valid values at duplicate keys. Repeated copies of a value
+    # are harmless, even when other columns in the duplicate rows differ.
+    duplicate_valid <- valid[keys[valid] %in% keys[duplicate]]
+    values_by_key <- lapply(split(flow[duplicate_valid], keys[duplicate_valid]), unique)
+    conflicts <- values_by_key[lengths(values_by_key) > 1L]
+  }
+
+  # Summarize the entire file in one warning and bound the number of example keys.
+  affected <- utils::head(unique(keys[negative | duplicate]), 3L)
+  conflict_examples <- utils::head(conflicts, 3L)
+  conflict_detail <- if (length(conflict_examples)) {
+    values <- vapply(conflict_examples, function(x) paste(x, collapse = ", "), character(1L))
+    paste0(". Conflicting valid flows (cfs), examples: ",
+           paste(paste0(names(values), " [", values, "]"), collapse = "; "))
+  } else {
+    ""
+  }
+  warning("Observed outlet flows for basin ", basin, " in ", path,
+          ": negative flows converted to NA: ", sum(negative),
+          "; duplicate rows removed: ", sum(duplicate),
+          "; conflicting keys: ", length(conflicts),
+          ". Affected key examples: ", paste(affected, collapse = ", "),
+          conflict_detail, call. = FALSE)
+
+  observations$flow_cfs <- flow
+  observations[kept, , drop = FALSE]
+}
+
 read_basin_series <- function(basin_dir, zones) {
   forcing <- lapply(zones, function(z) {
     read_csv_df(file.path(basin_dir, paste0("forcing_por_", z, ".csv")))
