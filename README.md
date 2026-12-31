@@ -298,6 +298,10 @@ To disable climatological adjustments for MAT, MAP, PTPS, or PET:
 [forcing]_shift = 0
 ```
 
+In `pars_default.csv`, also set both monthly bounds, `[forcing]_upper_[month]`
+and `[forcing]_lower_[month]`, to `-999` for all 12 months. Use two-digit month
+numbers (`01` through `12`).
+
 ### Goodness of Fit Metrics
 
 [R/metrics.R](R/metrics.R) implements all goodness-of-fit metrics directly from the published primary literature cited in its header, avoiding external GPL dependencies. Validate them against [hydroGOF](https://cran.r-project.org/package=hydroGOF) with:
