@@ -50,6 +50,7 @@ test_files <- c(
   "test-run-settings.R",
   "test-model-run.R",
   "test-objfun.R",
+  "test-candidates.R",
   "test-optimizer.R",
   "test-postprocess.R",
   "test-cv-plots.R",

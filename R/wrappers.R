@@ -313,6 +313,71 @@ validate_objective_score <- function(score, require_finite = TRUE) {
   unname(score)
 }
 
+# Cache the calibration rows and aligned observation columns before DDS starts.
+# Keep empty observation slots on the model timeline for the daily diagnostics.
+candidate_flow_template <- function(grid, mask, observations) {
+  rows <- which(mask$calibration)
+  template <- grid[rows, , drop = FALSE]
+  template$sim_flow_cfs <- rep(NA_real_, length(rows))
+  template$flow_cfs <- rep(NA_real_, length(rows))
+  if (!is.null(observations)) {
+    columns <- setdiff(names(observations), c(names(grid), "sim_flow_cfs"))
+    for (column in columns) template[[column]] <- observations[[column]][mask$obs_index[rows]]
+    # Preflight counts finite values, so give the objective the same usable pairs.
+    template$flow_cfs[!mask$observed[rows]] <- NA_real_
+  }
+  rownames(template) <- NULL
+  list(rows = rows, template = template)
+}
+
+# Prepare a scoring context from the controller's initialized model. Observation
+# cleanup and fold discovery happen once here. Workers can reuse the context
+# without accessing basin files or changing the baseline between candidates.
+prepare_candidate_context <- function(model, basin_dir, obj_fun, obj_funs_env, fold = NULL) {
+  basin <- basename(basin_dir)
+  objective <- obj_funs_env[[paste0(obj_fun, "_obj")]]
+  if (!is.function(objective)) stop("Unknown objective function: ", obj_fun, call. = FALSE)
+
+  baseline <- model$run
+  mapping <- model$mapping
+  missing <- setdiff(mapping$midpoint$p_name[mapping$update_rows], baseline$pars$p_name)
+  if (length(missing)) {
+    stop("Basin ", basin, ": candidate parameters missing from the baseline: ",
+         paste(missing, collapse = ", "), call. = FALSE)
+  }
+  daily <- nwsrfsr::sim_to_daily(baseline, obs = FALSE, spinup_years = 0L)
+  obs_daily <- clean_observed_outlet(baseline$daily_flow, basin,
+                                    file.path(basin_dir, paste0("flow_daily_", basin, ".csv")))
+  obs_inst <- clean_observed_outlet(baseline$inst_flow, basin,
+                                   file.path(basin_dir, paste0("flow_instantaneous_", basin, ".csv")))
+  fold_keys <- if (is.null(fold)) NULL else read_cv_fold(basin_dir, fold, model$grid)
+  masks <- derive_scoring_masks(model$grid, model$dt_hours, daily$date, baseline,
+                                obs_daily, obs_inst, fold_keys, obj_fun)
+  day_cols <- c("year", "month", "day")
+  list(baseline = baseline, mapping = mapping, objective = objective, masks = masks,
+       daily = candidate_flow_template(daily[day_cols], masks$daily, obs_daily),
+       instantaneous = if (is.null(obs_inst)) NULL else
+         candidate_flow_template(model$grid, masks$instantaneous, obs_inst))
+}
+
+# Score a single DDS candidate against the original midpoint run. The package
+# applies the retained timing and forcing options and returns the final outlet.
+# return_flow provides the calibration daily table used by progress and winner checks.
+evaluate_candidate <- function(candidate, ctx, return_flow = FALSE) {
+  run <- nwsrfsr::update_pars(ctx$baseline, parameter_updates(ctx$mapping, candidate))
+  daily <- nwsrfsr::sim_to_daily(run, obs = FALSE, spinup_years = 0L)
+  results_daily <- ctx$daily$template
+  results_daily$sim_flow_cfs <- daily$sim_cfs[ctx$daily$rows]
+  if (isTRUE(return_flow)) return(results_daily)
+
+  results_inst <- ctx$instantaneous$template
+  if (!is.null(results_inst)) {
+    results_inst$sim_flow_cfs <- run$sim[ctx$instantaneous$rows]
+  }
+  score <- ctx$objective(results_daily, results_inst)
+  c(obj_fun = validate_objective_score(score, require_finite = FALSE))
+}
+
 #' Evaluate the NWSRFS model chain for candidate parameter vector `p`.
 #'
 #' When `ctx` (from `prepare_model_context()`) is provided, uses precomputed
