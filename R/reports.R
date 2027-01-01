@@ -192,3 +192,114 @@ prepare_consuse_diagnostics <- function(replay) {
   }
   states
 }
+
+# Native lookup tables ---------------------------------------------------------
+
+# Invert the three-parameter snow curve for the 11 We/Ai fractions used in
+# the ADC CSV. Coefficients are ordered a, b, c for one SNOW-17 zone.
+inverse_adc_table <- function(coefficients) {
+  water_fraction <- seq(0, 1, by = 0.1)
+  snow_area <- numeric(length(water_fraction))
+  step <- 0.0001
+  scale <- 1 / step
+  area <- water <- 1 + step
+
+  # Walk down the curve once and reuse the current area at the next target.
+  # Compare at the legacy step precision and stop at the 5% area floor.
+  for (i in rev(seq_along(water_fraction))) {
+    while (as.integer(water * scale) > as.integer(water_fraction[i] * scale) &&
+           as.integer(area * scale) > as.integer(0.05 * scale)) {
+      area <- area - step
+      water <- coefficients[1L] * area^coefficients[2L] +
+        (1 - coefficients[1L]) * area^coefficients[3L]
+    }
+    snow_area[i] <- area
+  }
+  data.frame(We_Ai = water_fraction, As = snow_area)
+}
+
+# Return one reach's lookup columns from its winning LAG-K parameters.
+# Discharge is in cfs and lag and K are in hours, independent of model timestep.
+lagk_report_table <- function(pars, reach) {
+  values <- setNames(pars$value, pars$name)
+  fraction <- seq(0, 1, by = 0.1)
+  discharge <- values[["lagk_qmin"]] + fraction * (values[["lagk_qmax"]] - values[["lagk_qmin"]])
+  table <- data.frame(Q = discharge)
+
+  # Evaluate each quadratic in normalized discharge. Clamp its result before
+  # scaling it to the reach's configured limits in hours.
+  for (kind in c("lag", "k")) {
+    curve <- values[paste0(kind, "tbl_", letters[1:4])]
+    entry <- curve[1L] * (fraction - curve[4L])^2 + curve[2L] * fraction + curve[3L]
+    lower <- values[[paste0("lagk_", kind, "min")]]
+    upper <- values[[paste0("lagk_", kind, "max")]]
+    table[[kind]] <- ifelse(entry <= 0, lower,
+                            ifelse(entry >= 1, upper, lower + entry * (upper - lower)))
+  }
+  names(table) <- paste0(reach, "_", names(table))
+  table
+}
+
+# Recompute monthly factors from the original local-zone forcing using the
+# winning parameters and requested selection. Return NULL when none apply.
+prepare_forcing_factors <- function(run, selection) {
+  adjustments <- effective_forcing_adjustments(run, selection)
+  if (!length(adjustments)) return(NULL)
+
+  # Keep the model's runoff-zone order and exclude any CU-only forcing.
+  forcing <- run$forcing_raw[run$zone_names]
+  if (isTRUE(run$area_elev_logic)) {
+    # RSnwElev derives precipitation type before monthly adjustments. It
+    # remains part of the model even when monthly factors are disabled.
+    forcing <- nwsrfsr::rsnwelev(forcing, run$pars, run$area_elev)
+  }
+  factors <- nwsrfsr::fa_adj_nwrfc(run$dt_hours, forcing, run$pars, adjust = adjustments)
+
+  # Keep all four columns at the existing four-decimal precision. The package
+  # returns neutral factors for disabled adjustments: 0 for additive MAT
+  # and 1 for multiplicative MAP, PET and PTPS.
+  table <- data.frame(month = seq_len(12L))
+  for (type in RUN_FORCING_TYPES) {
+    table[[paste0(type, "_fac")]] <- round(factors[[paste0(type, "_adj")]], 4L)
+  }
+  table
+}
+
+# Return the active native tables keyed by output filename for one replay.
+# The caller can write these directly alongside the split time-series tables.
+prepare_native_report_tables <- function(replay) {
+  run <- replay$run
+  pars <- run$pars
+  tables <- list()
+
+  if (isTRUE(run$localflow_logic)) {
+    # The package returns the winning UH ordinates at run$dt_hours by default.
+    # Key files by UH ID so shared UHs appear once at their actual timestep.
+    ordinates <- nwsrfsr::uh_ordinates(run)
+    for (zone in run$uh_zone_names) {
+      filename <- sprintf("uh_%dhr_%s.csv", run$dt_hours, zone)
+      tables[[filename]] <- data.frame(y = ordinates[[zone]])
+    }
+    # Assigning NULL leaves the filename absent when no monthly factors apply.
+    tables[["fa_factors.csv"]] <- prepare_forcing_factors(run, replay$settings$forcing_adj)
+  }
+
+  if (isTRUE(run$snow17_logic)) {
+    for (zone in run$zone_names) {
+      snow <- pars[pars$type == "snow" & pars$zone == zone, , drop = FALSE]
+      # Read coefficients by name so their CSV row order cannot change the curve.
+      coefficients <- snow$value[match(c("adc_a", "adc_b", "adc_c"), snow$name)]
+      tables[[sprintf("adc_%s.csv", zone)]] <- inverse_adc_table(coefficients)
+    }
+  }
+
+  if (isTRUE(run$upflow_logic)) {
+    routing <- pars[pars$type == "lagk", , drop = FALSE]
+    # Each reach contributes Q, lag and K columns in the model's reach order.
+    by_reach <- lapply(run$upflow_names, function(reach) {
+      lagk_report_table(routing[routing$zone == reach, , drop = FALSE], reach)
+    })
+    tables[["lagk_tables.csv"]] <- do.call(cbind, by_reach)
+  }
+  tables
+}

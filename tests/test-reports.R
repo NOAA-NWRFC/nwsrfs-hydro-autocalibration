@@ -359,3 +359,180 @@ test_that("Two recognized CU zones retain separate states with routed inflow", {
   expect_identical(make_date_key(states), make_date_key(replay$daily))
   expect_false(identical(states[["qdiv_SFLN2-1-CU"]], states[["qdiv_SFLN2-2-CU"]]))
 })
+
+test_that("Native UH filenames and values follow the model timestep and UH sharing", {
+  tmp <- tempfile("reports_native_uh_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  cases <- list(
+    DSBT2 = list("1zone", 3L, "DSBT2-1", "ordinate"),
+    WCHW1 = list("2zone", 6L, "WCHW1", "gamma"),
+    WGCM8 = list("2zone", 6L, "WGCM8", "ordinate"),
+    NRKW1 = list("2zone", 6L, c("NRKW1-1", "NRKW1-2"), "gamma"),
+    FSSO3 = list("1zone", 6L, "FSSO3-1", "gamma")
+  )
+
+  for (name in names(cases)) {
+    spec <- cases[[name]]
+    basin <- copy_basin_inputs(REPO_ROOT, spec[[1L]], name, tmp)
+    if (name == "DSBT2") {
+      # A rain-only basin can run with monthly adjustment off and no FA rows.
+      default_path <- file.path(basin, "pars_default.csv")
+      defaults <- read_csv_df(default_path)
+      write_csv_df(defaults[!defaults$type %in% c("fa", "fa_limit"), ], default_path)
+    }
+    limits <- read_csv_df(file.path(basin, "pars_limits.csv"))
+    limits <- limits[!grepl("^(map|mat|pet|ptps)_", limits$name), ]
+    save_report_test_run(basin, "results_por_01", test_model_mapping(basin, limits),
+                         forcing_adj = "none")
+    replay <- prepare_outlet_replay(basin, "results_por_01")
+    run <- replay$run
+    tables <- prepare_native_report_tables(replay)
+    expect_identical(run$dt_hours, spec[[2L]])
+    expect_identical(run$uh_type, spec[[4L]])
+    files <- sprintf("uh_%dhr_%s.csv", spec[[2L]], spec[[3L]])
+    expect_identical(grep("^uh_", names(tables), value = TRUE), files)
+    expect_false("fa_factors.csv" %in% names(tables))
+
+    for (i in seq_along(files)) {
+      zone <- spec[[3L]][i]
+      expect_identical(tables[[files[i]]], data.frame(y = run$uh[[zone]]))
+      if (run$uh_type == "ordinate") {
+        supplied <- run$pars[run$pars$type == "uh" & run$pars$zone == zone &
+                              grepl("^uh_[0-9]+$", run$pars$name), ]
+        index <- as.integer(sub("^uh_", "", supplied$name))
+        expect_equal(tables[[files[i]]]$y, supplied$value[order(index)])
+      }
+    }
+    if (name == "DSBT2") expect_identical(names(tables), files)
+
+    if (name == "NRKW1") {
+      # Build a synthetic one-hour run with real gamma ordinates for two UHs.
+      # Each native column should be exported once, without changing its values.
+      hourly <- structure(list(localflow_logic = TRUE, dt_hours = 1L,
+                               uh_zone_names = run$uh_zone_names,
+                               uh = nwsrfsr::uh_ordinates(run$pars, dt_hours = 1L)),
+                          class = class(run))
+      hourly_tables <- prepare_native_report_tables(list(run = hourly, settings = replay$settings))
+      expect_identical(names(hourly_tables), c("uh_1hr_NRKW1-1.csv", "uh_1hr_NRKW1-2.csv"))
+      for (i in seq_along(run$uh_zone_names)) {
+        expect_identical(hourly_tables[[i]], data.frame(y = hourly$uh[[run$uh_zone_names[i]]]))
+      }
+    }
+  }
+})
+
+test_that("FSSO3 monthly factors follow the saved selection and ADC uses the inverse curve", {
+  tmp <- tempfile("reports_fsso3_tables_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  basin <- copy_basin_inputs(REPO_ROOT, "1zone", "FSSO3", tmp)
+  bounds <- read_csv_df(file.path(basin, "pars_limits.csv"))
+  settings <- c("all", "pet", "none")
+  for (i in seq_along(settings)) {
+    selection <- settings[[i]]
+    excluded <- c("^$", "^(map|mat)_", "^(map|mat|pet|ptps)_")[i]
+    mapping <- test_model_mapping(basin, bounds[!grepl(excluded, bounds$name), ])
+    run_dir <- sprintf("results_por_%02d", i)
+    if (i == 1L) {
+      save_report_test_run(basin, run_dir, mapping)
+    } else {
+      save_report_test_run(basin, run_dir, mapping, forcing_adj = selection)
+    }
+    replay <- prepare_outlet_replay(basin, run_dir)
+    run <- replay$run
+    tables <- prepare_native_report_tables(replay)
+    expect_false("ptps" %in% names(run$forcing_raw[["FSSO3-1"]]))
+    raw <- nwsrfsr::rsnwelev(run$forcing_raw["FSSO3-1"], run$pars, run$area_elev)
+    expect_true(any(raw[["FSSO3-1"]]$ptps > 0))
+    expect_identical(raw[["FSSO3-1"]]$ptps, run$forcings[["FSSO3-1"]]$ptps)
+
+    # RSnwElev derives PTPS for all three runs. In the factors table PTPS
+    # stays neutral, as do unselected MAP and MAT in the PET-only run.
+    files <- c("uh_6hr_FSSO3-1.csv", "adc_FSSO3-1.csv")
+    if (selection == "none") {
+      expect_identical(sort(names(tables)), sort(files))
+    } else {
+      expect_identical(sort(names(tables)), sort(c(files, "fa_factors.csv")))
+      types <- if (selection == "all") c("map", "mat", "pet") else "pet"
+      direct <- nwsrfsr::fa_adj_nwrfc(6L, raw, run$pars, adjust = types)
+      factors <- tables[["fa_factors.csv"]]
+      expect_identical(names(factors), c("month", "map_fac", "mat_fac", "pet_fac", "ptps_fac"))
+      expect_identical(factors$month, seq_len(12L))
+      for (type in types) {
+        expect_identical(factors[[paste0(type, "_fac")]], round(direct[[paste0(type, "_adj")]], 4L))
+      }
+      expect_identical(factors$ptps_fac, rep(1, 12L))
+      if (selection == "pet") {
+        expect_identical(factors$map_fac, rep(1, 12L))
+        expect_identical(factors$mat_fac, rep(0, 12L))
+      }
+    }
+
+    # Legacy inverse table values for the FSSO3 midpoint coefficients.
+    adc <- tables[["adc_FSSO3-1.csv"]]
+    expect_identical(names(adc), c("We_Ai", "As"))
+    expect_identical(adc$We_Ai, seq(0, 1, by = 0.1))
+    expect_equal(adc$As, c(0.6940, 0.9127, 0.9382, 0.9533, 0.9643, 0.9728,
+                           0.9799, 0.9859, 0.9911, 0.9958, 1))
+  }
+
+  # For a linear snow curve the zero target would reach zero without the floor.
+  expect_identical(round(inverse_adc_table(c(0.5, 1, 1))$As[1L], 4L), 0.05)
+})
+
+test_that("NRKW1 reports selected forcing factors and bounded LAG-K values in reach order", {
+  tmp <- tempfile("reports_nrkw1_tables_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  basin <- copy_basin_inputs(REPO_ROOT, "2zone", "NRKW1", tmp)
+  limits <- read_csv_df(file.path(basin, "pars_limits.csv"))
+  limits <- limits[!grepl("^(mat|pet)_", limits$name), ]
+  save_report_test_run(basin, "results_por_01", test_model_mapping(basin, limits),
+                       forcing_adj = "ptps,map")
+  replay <- prepare_outlet_replay(basin, "results_por_01")
+  run <- replay$run
+  # Reversing the input list should not change the model's zone order.
+  replay$run$forcing_raw <- rev(run$forcing_raw)
+  tables <- prepare_native_report_tables(replay)
+  direct <- nwsrfsr::fa_adj_nwrfc(6L, run$forcing_raw[run$zone_names], run$pars,
+                                 adjust = c("map", "ptps"))
+  expect_identical(tables[["fa_factors.csv"]],
+                   data.frame(month = 1:12, map_fac = round(direct$map_adj, 4L), mat_fac = 0, pet_fac = 1,
+                              ptps_fac = round(direct$ptps_adj, 4L)))
+
+  reaches <- c("MFNW1", "NFNW1", "NSSW1")
+  table <- tables[["lagk_tables.csv"]]
+  expect_identical(names(table), unlist(lapply(reaches, paste0, "_", c("Q", "lag", "k"))))
+  expect_identical(nrow(table), 11L)
+  ndq <- (0:10) / 10
+  for (reach in reaches) {
+    pars <- run$pars[run$pars$type == "lagk" & run$pars$zone == reach, ]
+    p <- setNames(pars$value, pars$name)
+    # At the midpoint the lag curve is 0.55 - 0.5 x - 0.5 x^2 and the K
+    # curve is constant at 0.5, before bounding and scaling to hours.
+    lag_fraction <- pmax(0, 0.55 - 0.5 * ndq - 0.5 * ndq^2)
+    expect_equal(table[[paste0(reach, "_Q")]], seq(p[["lagk_qmin"]], p[["lagk_qmax"]],
+                                                 length.out = 11L))
+    expect_equal(table[[paste0(reach, "_lag")]],
+                 p[["lagk_lagmin"]] + lag_fraction * (p[["lagk_lagmax"]] - p[["lagk_lagmin"]]))
+    expect_equal(table[[paste0(reach, "_k")]], rep(mean(p[c("lagk_kmin", "lagk_kmax")]), 11L))
+  }
+
+  # A steeper K curve exercises both clipping limits exactly at the endpoints.
+  pars <- run$pars[run$pars$type == "lagk" & run$pars$zone == "MFNW1", ]
+  pars$value[match(paste0("ktbl_", letters[1:4]), pars$name)] <- c(1, 1, -0.2, 0)
+  k <- lagk_report_table(pars, "MFNW1")$MFNW1_k
+  expect_identical(k[c(1L, 11L)], pars$value[match(c("lagk_kmin", "lagk_kmax"), pars$name)])
+})
+
+test_that("SNAI1 native tables omit local outputs", {
+  tmp <- tempfile("reports_snai1_tables_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  basin <- copy_basin_inputs(REPO_ROOT, "routing_reach", "SNAI1", tmp)
+  save_report_test_run(basin, "results_por_01")
+  tables <- prepare_native_report_tables(prepare_outlet_replay(basin, "results_por_01"))
+  expect_identical(names(tables), "lagk_tables.csv")
+  expect_identical(names(tables[["lagk_tables.csv"]]), c("SHYI1_Q", "SHYI1_lag", "SHYI1_k"))
+})
