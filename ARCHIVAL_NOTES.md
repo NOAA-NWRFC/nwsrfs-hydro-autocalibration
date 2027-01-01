@@ -2,6 +2,8 @@
 
 This document records the refactoring, dependency reduction, bug fixes, optimizations, and validation completed to prepare `nwsrfs-hydro-autocalibration` for a low-maintenance archival state as calibration functionality transitions to the R ([nwsrfsr](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfsr)) and Python ([nwsrfspy](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfspy)) packages.
 
+Sections 1–5 record the earlier dependency reduction, fixes, benchmarks, and validation. The current workflow uses the pinned 1.1.1 source revision and updated basin inputs. For current usage, see the [README](README.md), and for the scope of the latest verification, see [section 6](#6-workflow-with-the-pinned-nwsrfsr-111).
+
 ## 1. Dependency and License Audit
 
 The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to **2 packages** (`nwsrfsr` and `renv` on R 4.6.2, **zero third-party and zero GPL packages** — 100% Apache 2.0 and MIT), pinned to a frozen Posit Package Manager snapshot (`2026-12-23`).
@@ -25,6 +27,8 @@ The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to 
 **Independent `dds()` reimplementation:** Because the historical `dkneis/mcu` repository is no longer on GitHub and David Kneis's packages are typically GPL-licensed, `dds()` in [R/optimizer.R](R/optimizer.R) was independently reimplemented from Tolson & Shoemaker (2007) Equations 1–4 with preallocated trace storage. The previous `dds()` and `ep_dds()` implementations were verified against the reimplementation during refactoring and then removed from the archival tree (they remain in Git history and earlier tags).
 
 ## 2. Bug Fixes
+
+The following describes the changes made during the earlier base-R refactor. The current model interface, scoring cutoff, and fold handling are described in the [README](README.md).
 
 ### Numerical / Scientific Fixes
 
@@ -50,6 +54,8 @@ The lockfile shrank from **46 packages** (R 4.6.1, including 5 GPL packages) to 
 
 ## 3. Performance Optimizations and Benchmarks
 
+These historical timings use the earlier model wrapper, input records, and CRAN `nwsrfsr` 1.0.3. The pre-refactor and archival measurements here have a different scope from the [current benchmark](benchmarks/README.md#measured-results).
+
 Three hot-loop bottlenecks were refactored without changing model physics or optimization trajectories (aside from the explicit warmup and multi-CU bug fixes in Section 2 relative to `paper-submission`):
 
 1. **`dds()` / `ep_dds()` trace storage and IPC ([R/optimizer.R](R/optimizer.R)):** Preallocated numeric `p_trace` matrices and `f_trace` vectors per worker chunk, stopped shipping full trace history back and forth on every check-in, and exported the read-only model context once per run (major reduction in Windows PSOCK socket serialization).
@@ -73,7 +79,7 @@ On full 5,000-iteration calibrations, removing the quadratic `rbind.data.frame()
 
 ## 4. Validation Summary
 
-All validation checks ran against isolated scratch copies, leaving existing `runs/` outputs untouched:
+The earlier validation checks below ran against isolated scratch copies. The results apply to that refactor and those baseline runs.
 
 - **Postprocessing parity (84 CSVs across 7 baseline runs):** All 52 CSVs for `FSSO3` (POR + CV folds 1–4), 15 CSVs for `SAKW1` (POR), and 17 CSVs for `SFLN2` (POR) matched pre-refactor outputs with **0 mismatches** and maximum relative difference `<= 1.0e-14` (`write.csv` vs `write_csv` 15-digit decimal formatting precision).
 - **`model_wrapper()` parity:** Daily simulated flows and objective values matched pre-refactor baselines to `0.000e+00` across `FSSO3`, `SFLN2`, and `SAKW1`.
@@ -97,4 +103,22 @@ Note on per-call timing: the local source build of `nwsrfsr 1.1.1` ran `fa_nwrfc
 
 ## 5. Base-R Plotting
 
-All 7 figures in [R/plots.R](R/plots.R) (`objfun_trace.pdf`, `trajectories_best.pdf`, `scatter.pdf`, `annual_hydrographs.pdf`, `daily_cyclical.pdf`, `monthly.pdf`, and `<basin>_CV_Plot.png`) are rendered directly with base R (`graphics`, `grDevices`, `stats`) using the Okabe-Ito palette (`grDevices::palette.colors()`). After side-by-side visual evaluation against the previous `ggplot2` outputs, `ggplot2` (plus its 16 transitive dependencies) and `data.table` were dropped, reducing `renv.lock` to 2 packages (`nwsrfsr` and `renv`) and making `cv-plots.R` 15.5× faster than the pre-refactor baseline.
+In the earlier plotting refactor, all 7 figures in [R/plots.R](R/plots.R) (`objfun_trace.pdf`, `trajectories_best.pdf`, `scatter.pdf`, `annual_hydrographs.pdf`, `daily_cyclical.pdf`, `monthly.pdf`, and `<basin>_CV_Plot.png`) were rendered directly with base R (`graphics`, `grDevices`, `stats`) using the Okabe-Ito palette (`grDevices::palette.colors()`). After side-by-side visual evaluation against the previous `ggplot2` outputs, `ggplot2` (plus its 16 transitive dependencies) and `data.table` were dropped, reducing `renv.lock` to 2 packages (`nwsrfsr` and `renv`) and making `cv-plots.R` 15.5× faster than the pre-refactor baseline.
+
+## 6. Workflow with the pinned nwsrfsr 1.1.1
+
+The [lockfile](renv.lock) targets R 4.6.2, `renv` 1.2.4, and `nwsrfsr` 1.1.1 at source revision `5f65bc791f1fff420b1ab4cc19fa1dceb694c64e`. Use the [restore instructions](README.md#installation) and [smoke workflow](README.md#example-workflow) to reproduce the archival setup. General CRAN installs may select a different model release.
+
+The eight-configuration regression run on macOS used local R 4.6.1 with the pinned package source. The opt-in suite passed 113 checks, covering all eight example configurations and 31 CV fold grids, candidate updates against fresh runs, saved-winner replay, and FORK and PSOCK agreement on selected basins. The README smoke commands were also exercised with the pinned package on macOS. They covered six-hour FSSO3 POR and four CV folds, three-hour DSBT2 with legacy flow timing and forcing adjustments off, and routing-only SNAI1 with a timestamp-only fold. This verification used short DDS runs. The CI configuration includes Linux, macOS, and Windows with the lockfile R version.
+
+The [measured benchmark](benchmarks/README.md#measured-results) reports separate initialization, repeated update and scoring, and short end-to-end controller timings on the eight current basin records. Those measurements used one and two FORK workers on macOS. The historical results above and the experimental [timestamp and parameter-index reuse timings](AUTOCALIBRATION_REFACTOR_PLAN.md#potential-performance-improvement) use different code or baselines. The current benchmark reports elapsed times for its own workload.
+
+### Package limitations and optional upstream improvements
+
+- **Inverse SNOW-17 areal depletion curve.** The ADC export requires the inverse curve as `As` evaluated at fixed `We_Ai` points. The public `adc3()` evaluates the forward curve. The local report helper produces the 11-point inverse table. A public inverse data table would replace this calculation.
+- **LAG-K lookup tables.** The public plotting function produces a plot. The local report helper constructs the discharge, lag, and K table for each reach. Public lookup data would let the report write those values directly.
+- **CONSUSE states.** The high-level run omits the per-zone daily states computed by the model. The local report helper reconstructs them for the active CU zones. Exposing the package-computed tables would remove the duplicate diagnostic work. Zone IDs such as `SFLN2-CU1` can also fail to activate CONSUSE in 1.1.1. The workflow stops when it detects that mismatch.
+- **Model initialization and updates.** An in-memory initialization interface could replace the staged midpoint CSV. An optional package change could reuse validated time indices and parameter lookups during `update_pars()`. The archival workflow uses the current public interface.
+- **Partial-record climatology.** The dormant partial-record climatology option is unavailable in this workflow. The high-level `nwsrfs_run()` interface in 1.1.1 exposes no `climo` argument.
+
+The first three items affect diagnostics in [R/reports.R](R/reports.R). Calibration scores and outlet flow come from the public model result. The optional package changes are described in the [refactor plan](AUTOCALIBRATION_REFACTOR_PLAN.md#remaining-gaps-in-version-111).

@@ -18,73 +18,68 @@ This repository contains the Northwest River Forecast Center (NWRFC) autocalibra
 
 ## Installation
 
-### Option 1: Reproducible `renv` environment (recommended today)
-
-1. Install [R](https://www.r-project.org/) (version 4.6.2 matches `renv.lock`, though R >= 4.1.0 works with Option 2). No compiler or system libraries are required when precompiled binaries are available.
-
-2. Clone the repository and restore the pinned environment (2 packages total: `nwsrfsr` and `renv`, 100% Apache 2.0 / MIT):
+Use R 4.6.2, the version recorded in [renv.lock](renv.lock). The workflow uses `nwsrfsr` 1.1.1 from the exact source revision recorded there (`5f65bc791f1fff420b1ab4cc19fa1dceb694c64e`) and `renv` 1.2.4. Have the R build tools for your platform available, including a Fortran compiler, if the pinned package must be built from source.
 
 ```bash
-# Sample data is included in the repo and archived on Zenodo:
-# https://doi.org/10.5281/zenodo.18829935
 git clone https://github.com/NOAA-NWRFC/nwsrfs-hydro-autocalibration.git
 cd nwsrfs-hydro-autocalibration
 Rscript -e "renv::restore()"
+Rscript -e 'stopifnot(packageVersion("nwsrfsr") == "1.1.1"); renv::status()'
 ```
 
-`renv::restore()` installs the exact package versions recorded in `renv.lock` into a project-local library from [Posit Public Package Manager](https://packagemanager.posit.co), leaving your system R library untouched. The first run bootstraps `renv` automatically.
+The project startup file bootstraps `renv` if needed. Restore uses the frozen Posit Package Manager snapshot for repository packages and the GitHub source URL in the lockfile for `nwsrfsr`. Run the examples with project startup enabled so they use the restored library.
 
-### Option 2: Direct CRAN install (long-term fallback)
-
-Because this repository is unmaintained after archival, future R versions may outlive the `renv.lock` binary snapshot. If `renv::restore()` cannot find binaries on a newer R release, install `nwsrfsr` directly from CRAN and run scripts with `Rscript --vanilla` (or remove `.Rprofile`):
-
-```r
-install.packages("nwsrfsr")
-```
-
-**Notes:**
-
-- The code has been tested only with a 6-hour timestep. Use with other timesteps may require additional configuration and validation.
-- All scripts resolve `R/` modules relative to their own file location, so they can be invoked from any working directory on Linux, macOS, and Windows.
-- **Reproducing the 2026 JAWRA paper:** This archival release fixes an instantaneous-flow warmup slicing bug and multi-CU natural-flow aggregation, so calibrations using instantaneous-flow objectives (such as `lognse_kge`) can converge to different optimal parameters than the published study. To reproduce the paper results verbatim, check out the `paper-submission` tag.
-- **Pinned `nwsrfsr` version:** `renv.lock` pins CRAN `nwsrfsr` 1.0.3 (the latest CRAN release at archival time), which predates the v1.1.0 CONSUSE and `duamel` fixes in `nwsrfs-hydro-models`. On `SFLN2` (the CONSUSE example basin), `nwsrfsr` 1.0.3 and 1.1.1 differ by up to 0.02 cfs in daily simulated flow (see [ARCHIVAL_NOTES.md](ARCHIVAL_NOTES.md)); `FSSO3` and `SAKW1` are bit-for-bit identical.
+For the published 2026 JAWRA workflow, use the `paper-submission` tag. Changes to warmup scoring, CONSUSE aggregation, and model inputs can change calibrated parameters in the archival workflow. Earlier version comparisons and their scope are recorded in [ARCHIVAL_NOTES.md](ARCHIVAL_NOTES.md).
 
 ## Example Calibrations
 
-Five basin directories are included under `runs/` to exercise all features of the autocalibration tool.
+The eight example basins under [runs/](runs/) exercise these configurations.
 
-| NWSLI ID | Name | USGS # | Zones | Description |
-| --- | --- | --- | --- | --- |
-| FSSO3 | Nehalem at Foss, OR | 14301000 | 1 | Rain-dominated (CAMELS) |
-| SAKW1 | Sauk nr Sauk, WA | 12189500 | 2 | Rain/Snow-dominated, LAG-K example (CAMELS) |
-| SFLN2 | Salmon Falls nr San Jacinto, NV | 13105000 | 2 | Arid basin, CONS_USE and CHANLOSS example |
-| WCHW1 | Sauk ab White Chuck, WA | 12186000 | 2 | Rain/Snow-dominated, routing reach to SAKW1 (CAMELS) |
-| WGCM8 | MF Flathead nr W Glacier, MT | 12358500 | 2 | Snow-dominated (CAMELS) |
+| Basin | Name | USGS # | Timestep | Local zones | Configuration |
+| --- | --- | --- | ---: | ---: | --- |
+| DSBT2 | Sabana River near De Leon, TX | 08099300 | 3 hours | 1 | Rain only, supplied UH ordinates |
+| FSSO3 | Nehalem at Foss, OR | 14301000 | 6 hours | 1 | RSnwElev precipitation typing, gamma UH |
+| NRKW1 | Nooksack River at North Cedarville, WA | 12210700 | 6 hours | 2 | Supplied percent snow, individual gamma UHs, three upstream reaches |
+| SAKW1 | Sauk nr Sauk, WA | 12189500 | 6 hours | 2 | RSnwElev precipitation typing and upstream LAG-K routing |
+| SFLN2 | Salmon Falls nr San Jacinto, NV | 13105000 | 6 hours | 2 | CHANLOSS and CONSUSE |
+| WCHW1 | Sauk ab White Chuck, WA | 12186000 | 6 hours | 2 | Shared gamma UH |
+| WGCM8 | MF Flathead nr W Glacier, MT | 12358500 | 6 hours | 2 | Shared supplied UH ordinates |
+| SNAI1 | Snake River at Blackfoot, ID | 13062500 | 6 hours | 0 | LAG-K routing only, timestamp-only CV folds |
 
 **Archived Sample Data:** [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18829935.svg)](https://doi.org/10.5281/zenodo.18829935)
 
 ### Example Workflow
 
-Complete at least 4 cross-validation folds in addition to the period-of-record run to evaluate calibration stability. On Windows, invoke scripts with `Rscript` (for example, `Rscript run-controller.R ...`).
+Run these commands from the repository root after restoring the environment. The Bash example copies the input CSVs to a fresh temporary directory and leaves the results there for inspection. On Windows you can use Git Bash with `Rscript` on your PATH.
 
 ```bash
-# Period of record run
-Rscript run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8
+work=$(mktemp -d)
+for source in runs/1zone/FSSO3 runs/1zone/DSBT2 runs/routing_reach/SNAI1; do
+  basin=${source##*/}
+  mkdir -p "$work/$basin"
+  cp "$source"/*.csv "$work/$basin/"
+done
 
-# Cross-validation folds
-Rscript run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8 --cvfold 1
-Rscript run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8 --cvfold 2
-Rscript run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8 --cvfold 3
-Rscript run-controller.R --dir runs/2zone --objfun lognse_kge --basin WGCM8 --cvfold 4
+# Six-hour period of record (POR), then all four supplied CV folds
+Rscript run-controller.R --dir "$work" --basin FSSO3 --objfun kge_NULL --iterations 5 --num_cores 2 --seed 42
+for fold in 1 2 3 4; do
+  Rscript run-controller.R --dir "$work" --basin FSSO3 --objfun kge_NULL --iterations 5 --num_cores 2 --seed 42 --cvfold "$fold"
+done
+Rscript postprocess.R --dir "$work" --basins FSSO3
+Rscript cv-plots.R --dir "$work" --basins FSSO3 --num_cores 2 --n_boot 20 --seed 42
 
-# Postprocessing
-Rscript postprocess.R --dir runs/2zone --basins WGCM8
+# Three-hour rain-only POR, with historical local flow timing and adjustments disabled
+Rscript run-controller.R --dir "$work" --basin DSBT2 --objfun kge_NULL --iterations 5 --num_cores 2 --seed 42 --shift_sf --forcing_adj none
 
-# Cross-validation summary plots
-Rscript cv-plots.R --dir runs/2zone --basins WGCM8
+# Routing-only CV using validation_cv_1.csv and upstream flow
+Rscript run-controller.R --dir "$work" --basin SNAI1 --objfun kge_NULL --iterations 5 --num_cores 2 --seed 42 --cvfold 1
+Rscript postprocess.R --dir "$work" --basins DSBT2 --run results_por_01
+Rscript postprocess.R --dir "$work" --basins SNAI1 --run results_cv_1_01
 ```
 
-Any of the example basins can be substituted into the same workflow. Pass `--seed <int>` to `run-controller.R` or `cv-plots.R` for deterministic replay.
+FSSO3 produces `$work/cv_plots/FSSO3_CV_Plot.png`. DSBT2's `results_por_01` contains `optimal_3hr_inst.csv` and `uh_3hr_DSBT2-1.csv`. SNAI1's `results_cv_1_01` contains `validation_6hr_inst.csv` and `lagk_tables.csv`.
+
+The small iteration and bootstrap counts exercise the workflow. FSSO3 folds 1 and 4 are shown as CV only because their eligible validation coverage includes partial water years. For a calibration, omit `--iterations` and use the full bootstrap draw count by omitting `--n_boot`. Use the folds supplied for your basin. DSBT2 supplies three folds and the other examples supply four each.
 
 ## Repository Layout
 
@@ -101,6 +96,10 @@ R/
   ├── cv_metrics.R      # CV summaries and sufficient-statistics water-year resampling
   ├── inputs.R          # shared basin time series and validation fold reader
   ├── metrics.R         # goodness-of-fit metrics (from published primary formulas)
+  ├── model_run.R      # model initialization and replay through nwsrfsr
+  ├── parameters.R     # bounds, ties, and complete parameter tables
+  ├── reports.R        # replay diagnostics and CSV tables
+  ├── run_settings.R   # saved model options and timestep filenames
   ├── obj_fun.R         # objective functions (edit this to add your own)
   ├── plots.R           # pure base-R diagnostic and CV summary plots
   └── optimizer.R       # candidate evaluation, EDDS, and DDS
@@ -121,7 +120,7 @@ Refer to the example basins under `runs/` for the expected directory structure a
   ├── flow_daily_[LID].csv             # Daily average flow observations (required)
   ├── flow_instantaneous_[LID].csv     # Instantaneous flow observations (optional)
   ├── forcing_por_[LID]-[zone #].csv   # Local forcing for each runoff zone (omit for routing-only basins)
-  ├── pars_default.csv                 # Default parameter file (-99 marks optimized parameters)
+  ├── pars_default.csv                 # Default parameter values and model configuration
   ├── pars_limits.csv                  # Upper/lower limits for optimized parameters
   └── [optional files...]
 ```
@@ -138,6 +137,19 @@ Refer to the example basins under `runs/` for the expected directory structure a
 - `fold #`: Numeric cross-validation fold ID starting at 1.
 - `RR LID`: Upstream reach LID (for example, `WCHW1` routed into `SAKW1`).
 - `flow_daily_[LID].csv` is required for calibration, postprocessing, and CV plots. `flow_instantaneous_[LID].csv` is optional unless `--objfun` includes an instantaneous flow component (anything other than `*_NULL`).
+
+### Model inputs and calibration parameters
+
+- `nwsrfsr` reads the original basin inputs, detects the active components, and infers the timestep from the forcing or upstream records. Supply a complete, regularly spaced grid with exact agreement across zones and reaches. Correct gaps or mismatched timestamps in the source data before running. The workflow passes these records through without filling, trimming, or shifting their timestamps.
+- Each row in `pars_default.csv` has a unique identifier formed as `name_zone`. Each `pars_limits.csv` entry must match exactly one identifier, with finite bounds and `lower <= upper`. Inclusion in the limits file makes a parameter eligible for optimization. Free parameters start at the midpoint for initialization, regardless of the placeholder in the defaults file. Fixed values come from the defaults file.
+- Each CONSUSE zone inherits the corresponding zone 1 parameters, including scalar SAC `peadj`. The CU zone keeps its own area, monthly SAC `peadj_01` through `peadj_12`, and CONSUSE parameters. Omit inherited rows from `pars_limits.csv`. With `nwsrfsr` 1.1.1, use CU zone IDs ending in `-CU`, such as `SFLN2-CU`. Calibration and replay stop if CONSUSE rows are present but the package fails to activate the component, as with numbered names such as `SFLN2-CU1`.
+- Keep supplied UH ordinates (`uh_0`, `uh_1`, and so on) in the defaults file. Limits for these ordinates are rejected for both individual and shared UHs. Gamma UH parameters can be calibrated.
+
+### Observation cleanup and scoring
+
+Outlet observations are cleaned in memory. Negative flows become missing, zero is valid, and duplicates retain the first nonmissing flow in file order together with its metadata. Affected files produce a summary warning. Source CSVs are left intact.
+
+The model simulates the entire record. For scoring, calibration, replay checks, and CV use one cutoff 365 elapsed days after the start of the full model grid, including routing-only runs. If CONSUSE uses a later cutoff after its first 365 complete input days, scoring starts at that later cutoff. Daily flow uses the complete-day means returned by `nwsrfsr::sim_to_daily(..., obs = FALSE, spinup_years = 0L)` and only days starting on or after the cutoff are eligible. The same cutoff applies to calibration and validation. Diagnostic CSVs retain the full simulation across those periods.
 
 ### Defining cross-validation folds
 
@@ -161,41 +173,13 @@ Existing per-zone forcing files work unchanged. Only their timestamps are used. 
 
 Calibrates model parameters and writes `pars_optimal.csv`, optimization traces, run metadata, and convergence plots.
 
-```text
-usage: run-controller.R [--help] [--por] [--overwrite] [--lite]
-       [--dir DIR] [--basin BASIN] [--objfun OBJFUN] [--cvfold CVFOLD]
-       [--num_cores NUM_CORES] [--iterations ITERATIONS] [--seed SEED]
+Run `Rscript run-controller.R --help` for the argument list. The controller runs one basin per invocation. Use `--cvfold <number>` to withhold a fold. Omitting it runs the period of record.
 
-flags:
-  -h, --help            show this help message and exit
-  -p, --por             Do a period of record run [default]
-  -ov, --overwrite      Don't create new results dir, overwrite the first existing one (_01)
-  -l, --lite            Testing run with 1/2 the total optimizer iterations (2500)
-
-optional arguments:
-  -d, --dir             Input directory path [default: none]
-  -b, --basin           Basin name [default: none]
-  -o, --objfun          Objective function name [default: nselognse_NULL]
-  -c, --cvfold          CV fold to run (positive integer) [default: none]
-  -n, --num_cores       Number of cores to allocate for run, FULL uses all available cores - 2 [default: FULL]
-  -i, --iterations      Override optimizer iteration count (for smoke tests only; not a usable calibration) [default: none]
-  -s, --seed            Integer RNG seed for reproducible runs (default: random integer logged in run_settings.txt) [default: none]
-```
-
-**Example:**
-
-```bash
-Rscript run-controller.R --dir runs/1zone --objfun kge_NULL --basin FSSO3 --seed 42
-```
-
-**Notes:**
-
-- One basin is calibrated per invocation. Multiple basins can run concurrently by passing `--num_cores <#>` to each process.
-- Repeated runs write to sequentially numbered output directories (`results_por_01`, `results_por_02`, ...).
-- `--overwrite` (or `-ov`) replaces only `_01` for the selected POR or CV fold. The controller backs up the previous directory immediately before replacement and restores it if the final rename fails. A forced shutdown can leave hidden `.tmp_results_*` or `.backup_results_*` directories. If `_01` is missing, inspect the matching backup and restore it before rerunning.
-- `--seed <int>` sets deterministic, independent L'Ecuyer-CMRG streams across the master and all worker processes (matching `--seed` and `--num_cores` replays the exact run across FORK and PSOCK). When omitted, a random integer seed is generated and logged in `run_settings.txt` so any run can be replayed afterward.
-- Standard calibration uses 5,000 iterations (2,500 with `--lite`). `--iterations` exists only for smoke testing and will not produce a converged calibration.
-- Increasing `--num_cores` explores more candidate trajectories per check-in rather than reducing wall time linearly.
+- The controller writes the complete midpoint table to a private `.tmp_results_*` directory under the basin and initializes one in-memory model. DDS evaluates candidates against that baseline using `nwsrfsr::update_pars()`. The setup simulation is outside the trace and evaluation budget. On success the winner replaces the midpoint table, and the staged directory becomes a numbered results directory. On a handled error the stage is removed.
+- Repeated runs write numbered directories such as `results_por_01`, `results_por_02`, or `results_cv_1_01`. `--overwrite` replaces only `_01` for the selected POR or fold. It backs up the previous directory before publishing and restores it if the final rename fails. A forced shutdown can leave hidden `.tmp_results_*` or `.backup_results_*` directories. If `_01` is missing, inspect the matching backup before rerunning.
+- New runs use unshifted local UH flow by default. `--shift_sf` shifts local UH flow one model step later and repeats the first value at the start of the record. Upstream routed flows keep their original timing. The flag has no effect in routing-only runs.
+- `--forcing_adj` defaults to `all` and accepts `none` or a case-insensitive comma-separated subset of `map,mat,pet,ptps`. See [Forcing Climatological Corrections](#forcing-climatological-corrections) for effective adjustments and exported values.
+- `--seed` controls the random streams for a fixed worker count. The controller saves the seed, worker count, objective and model settings in `run_settings.txt`. The standard budget is 5,000 iterations (2,500 with `--lite`). More workers explore more candidate trajectories per check-in. Recognized candidate constraint violations and nonfinite scores consume attempts and are summarized in `run_summary.txt`.
 
 #### Objective Function Argument (`--objfun`)
 
@@ -215,56 +199,32 @@ To define a custom objective function, add a `<name>_obj(results_daily, results_
 
 ### 2. `postprocess.R`
 
-Simulates calibrated parameters (`pars_optimal.csv`) to generate timeseries CSVs, state tables, ADC/UH/LAG-K tables, and diagnostic plots under `<dir>/<basin>/<run>/plots` (and `plots_valid` for CV runs).
+Run `Rscript postprocess.R --help` for the argument list. Use `--basins` and `--run` to select one or more basin names and results directory names. Omitted selectors process all completed runs under `--dir`.
 
-```text
-usage: postprocess.R [--help] [--dir DIR] [--basins BASINS ...]
-       [--run RUN ...]
+Postprocessing opens each winner from its own `pars_optimal.csv` and reuses the saved `shift_sf` and `forcing_adj` settings with the original basin inputs. Keep the original fold CSVs with CV runs. The inferred timestep must match the saved `dt_hours`. For older settings files, missing `dt_hours` means 6 hours, missing `forcing_adj` means `all`, and missing `shift_sf` defaults to `TRUE` with a warning. Keep the recorded package version with the results.
 
-optional arguments:
-  -d, --dir             Input directory path containing basin directories [default: none]
-  -b, --basins          Basins to run [default: none]
-  -r, --run             Output directories to postprocess [default: none]
-```
+Flow, states, and component tables go in the run directory. Daily outlet filenames are `optimal_daily.csv` and, for CV, `validation_daily.csv`. Instantaneous outlet and local state filenames use the native timestep.
 
-**Example:**
+| Output | Filename pattern | Example at 3 hours |
+| --- | --- | --- |
+| Calibration instantaneous flow | `optimal_<dt>hr_inst.csv` | `optimal_3hr_inst.csv` |
+| Validation instantaneous flow | `validation_<dt>hr_inst.csv` | `validation_3hr_inst.csv` |
+| Calibration local states | `optimal_states_<dt>hr.csv` | `optimal_states_3hr.csv` |
+| Validation local states | `validation_states_<dt>hr.csv` | `validation_states_3hr.csv` |
+| Unit hydrograph | `uh_<dt>hr_<UH identifier>.csv` | `uh_3hr_DSBT2-1.csv` |
 
-```bash
-Rscript postprocess.R --dir runs/2zone --basins SFLN2 --run results_cv_3_01
-```
-
-If `--basins` or `--run` is omitted, all completed runs for all basins under `--dir` are processed.
+Reports follow the active model components. A shared UH gets one file for its identifier. The UH timestep is in set by  the model timestep (e.g. one-hour run gets `uh_1hr_*.csv`). Rain-only runs omit snow columns and ADC files. Routed flows, routing states, and `lagk_tables.csv` require upstream routing. CONSUSE states are written only when CONSUSE is active. Routing-only runs have outlet and routing reports. Standalone cold states are no longer exported. Diagnostic PDFs go into `plots/` and, for CV, `plots_valid/` when the observations support them.
 
 ### 3. `cv-plots.R`
 
-Compares CV validation metrics against a water-year resampling envelope of the best POR run and writes `<basin>_CV_Plot.png` into `<dir>/cv_plots`.
+Run `Rscript cv-plots.R --help` for the argument list. After postprocessing, compare CV validation metrics against a water-year resampling envelope from the selected POR run. The figure is written to `<dir>/cv_plots/<basin>_CV_Plot.png`.
 
-```text
-usage: cv-plots.R [--help] [--cleanup] [--dir DIR] [--basins BASINS ...]
-       [--num_cores NUM_CORES] [--n_boot N_BOOT] [--seed SEED]
-
-flags:
-  -h, --help            show this help message and exit
-  -c, --cleanup         Delete results directories that are not selected as best for CV analysis
-
-optional arguments:
-  -d, --dir             Input directory path containing basin directories [default: none]
-  -b, --basins          Basins to run [default: none]
-  -n, --num_cores       Number of worker cores (integer or FULL; FULL caps at 8) [default: FULL]
-  --n_boot              Total stationary bootstrap iterations split across workers [default: 8000]
-  -s, --seed            Integer RNG seed for reproducible bootstrap draws (default: random integer) [default: none]
-```
-
-**Example:**
-
-```bash
-Rscript cv-plots.R --dir runs/2zone --basins WGCM8 SAKW1 --seed 42
-```
-
-**Notes:**
-
-- For each CV fold, the run with the highest combined sum of monthly NKGE across calibration and validation wins. An exact tie goes to the run with the higher calibration-period sum. If both sums tie, the first run in the directory listing wins.
-- Resampling (labeled "Stationary Bootstrapping" on the CV plot to match the published figures) draws `x` distinct water years without replacement from POR (`x` = rounded mean CV fold length) for a fixed total of `--n_boot` draws (default 8,000), split evenly across workers so total draws do not vary with core count.
+- Before ranking, compare all complete POR and CV runs within each basin. The objective, native timestep, streamflow timing, effective forcing set, model configuration and identifiers, and recorded `nwsrfsr` version must agree. A conflict or insufficient metadata causes a warning and skips the basin while preserving every run, even with `--cleanup`. The script uses the legacy defaults above and requires recorded package metadata for compatibility. Gaps or overlaps in saved grids also prevent comparison and cleanup.
+- For each fold, sum monthly normalized Kling–Gupta efficiency (NKGE) on eligible daily flows separately for calibration and validation. Select the highest finite combined sum. Exact ties go to higher calibration NKGE, then to the first directory in listing order. POR ranking uses the monthly NKGE sum on its eligible daily record.
+- DDS fits using calibration observations alone. With multiple runs in a fold, the combined ranking uses validation performance to choose the winner, so reported validation scores can be optimistic. This selection effect does not arise with a single run per fold.
+- Missing validation observations affect metrics individually. Available metrics are reported, and unavailable ones are `NA` with a warning that identifies the basin, fold, metric, usable count, and reason. Daily metrics can still be available when instantaneous high-flow metrics are unavailable.
+- The resampling envelope, labeled “Stationary Bootstrapping” in the figure, uses complete October–September water years from POR. Each draw samples distinct years without replacement using the rounded mean length of the supported folds. Folds with partial or discontinuous eligible coverage are shown as CV only. If no folds support resampling, the plot still reports CV metrics. `--n_boot` controls the total draws across all workers and defaults to 8,000.
+- `--cleanup` deletes complete, compatible runs that lost on finite scores only after a successful bootstrap comparison and plot. Incomplete or unrankable runs and all runs in a CV-only analysis are preserved.
 
 ## Additional Info
 
@@ -276,17 +236,19 @@ Rscript cv-plots.R --dir runs/2zone --basins WGCM8 SAKW1 --seed 42
 
 ### Forcings
 
-Each zone requires MAP (Mean Areal Precipitation), MAT (Mean Areal Temperature), and PTPS (% Precipitation as Snow).
-
-Forcing data is **end of timestep**; simulated flow is **start of timestep**. Observational time series may need shifting by one timestep to match.
+Supply MAP (mean areal precipitation) and MAT (mean areal temperature) for local runoff zones. The package prepares PET (potential evapotranspiration) from the basin's parameters and inputs. Snow configurations use supplied PTPS (percent precipitation as snow) or derive it from RSnwElev. Rain-only and routing-only runs require no supplied PTPS. Align observations with the simulation grid and use `--shift_sf` when the historical local UH timing convention applies.
 
 ### AdjustQ
 
-For LAG-K calibration, upstream flows are derived using [AdjustQ](https://publicwiki.deltares.nl/display/FEWSDOC/AdjustQ). Equivalent utilities live in the [nwsrfsr](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfsr) (R) and [nwsrfspy](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfspy) (Python) packages under [NOAA-NWRFC/nwsrfs-hydro-models](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models).
+For LAG-K calibration, upstream flows are derived using [AdjustQ](https://publicwiki.deltares.nl/display/FEWSDOC/AdjustQ). Equivalent utilities are documented for [nwsrfsr (R)](https://noaa-nwrfc.github.io/nwsrfs-hydro-models/r/reference/adjustq.html) and [nwsrfspy (Python)](https://noaa-nwrfc.github.io/nwsrfs-hydro-models/python/adjustq.html).
 
 ### Forcing Climatological Corrections
 
-To disable climatological adjustments for MAT, MAP, PTPS, or PET:
+Use `--forcing_adj` to choose the monthly adjustments for a run. Rain-only and RSnwElev configurations omit monthly PTPS adjustment. RSnwElev still derives PTPS when adjustments are disabled. The controller warns about limits entries for disabled adjustments and excludes them from DDS and from the reported bounds.
+
+For disabled adjustments the published `pars_optimal.csv` uses the neutral values below, with monthly forcing limits set to `-999`. If at least one adjustment is active, `fa_factors.csv` includes all four forcing factors. An inactive MAT factor is 0 and inactive MAP, PET, and PTPS factors are 1. When no monthly adjustment is active, the file is omitted.
+
+To disable a forcing adjustment through the inputs themselves:
 
 1. Remove the corresponding lines in `pars_limits.csv` (for example, `mat_shift_[LID]`).
 2. Set the following values in `pars_default.csv`:
@@ -324,7 +286,9 @@ Rscript tests/test-metrics.R     # optional 345-check numerical comparison again
 
 Set `NWSRFS_CLUSTER_TYPE=PSOCK` to exercise the Windows PSOCK code path in `run-controller.R` or `cv-plots.R` on Linux or macOS.
 
-The GitHub Actions workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) runs `tests/test-parallel.R` (default and forced `PSOCK`), `tests/run-tests.R`, and end-to-end smoke calibrations/postprocessing/CV plots (`FSSO3`, `SFLN2`, `SAKW1`) across Ubuntu, macOS, and Windows, plus a separate `tests/test-metrics.R` job against `hydroGOF`.
+Set `NWSRFS_TEST_CONFIGURATIONS=1` when running `tests/run-tests.R` to include the eight-basin matrix. The [CI workflow](.github/workflows/ci.yml) is configured for the standard tests and end-to-end smoke cases on Ubuntu, macOS, and Windows, the full configuration matrix on Linux, and a separate comparison against `hydroGOF`.
+
+Measured initialization, candidate, and controller timings for the pinned workflow are in the [benchmark results](benchmarks/README.md#measured-results). See [ARCHIVAL_NOTES.md](ARCHIVAL_NOTES.md#6-workflow-with-the-pinned-nwsrfsr-111) for remaining package gaps and the scope of verification.
 
 ## Credits and References
 
