@@ -135,3 +135,60 @@ prepare_routed_diagnostics <- function(replay) {
   list(flow = cbind(states[c("year", "month", "day", "hour")], flows),
        states = label_report_states(states, reaches))
 }
+
+# Reconstruct the daily CONSUSE states that nwsrfsr 1.1.1 does not retain.
+# Return the complete pre-CU dates with the existing variable-by-zone columns.
+# The replayed daily and instantaneous outlet tables are left intact.
+prepare_consuse_diagnostics <- function(replay) {
+  run <- replay$run
+  if (!isTRUE(run$consuse_logic)) return(NULL)
+
+  # Start upstream of CONSUSE with the saved component flows. Channel losses
+  # belong on this intermediate series before it is aggregated to daily flow.
+  flow <- run$sacsnow_sf
+  if (isTRUE(run$upflow_logic)) flow <- flow + run$lagk_route
+  if (isTRUE(run$chanloss_logic)) {
+    flow <- nwsrfsr::chanloss(flow, run$forcings[1L], run$dt_hours, run$pars)
+  }
+  daily <- nwsrfsr::sim_to_daily(flow, ts = replay$grid, obs = FALSE, spinup_years = 0L)
+  day_cols <- c("year", "month", "day")
+  states <- daily[day_cols]
+  keys <- make_date_key(states)
+
+  # The model grid uses whole hours. Moving timestamps back one hour moves
+  # midnight PET to the preceding date. The package appends the final PET
+  # sample again at its original timestamp before keeping complete flow days.
+  grid <- replay$grid
+  grid_day <- as.Date(sprintf("%04d-%02d-%02d", grid$year, grid$month, grid$day))
+  pet_day <- c(grid_day - (grid$hour == 0L), tail(grid_day, 1L))
+  keep_pet <- pet_day %in% daily$date
+  pet_groups <- factor(pet_day[keep_pet], levels = daily$date)
+
+  # The public crop coefficient table identifies the CU zones that ran.
+  # Each zone receives the same pre-CU outlet and its own adjusted PET.
+  zones <- setdiff(names(run$consuse_peadj_table), "month")
+  pars <- run$pars
+  by_zone <- lapply(zones, function(zone) {
+    pet <- run$forcings[[zone]]$pet_mm
+    pet <- c(pet, tail(pet, 1L))
+    daily_pet <- as.numeric(tapply(pet[keep_pet], pet_groups, sum))
+    valid <- !is.na(daily_pet) & !is.na(daily$sim_cfs)
+    input <- cbind(daily[valid, day_cols, drop = FALSE],
+                   pet = daily_pet[valid], flow = daily$sim_cfs[valid])
+    zone_pars <- pars[pars$zone == zone &
+                       (pars$type == "consuse" | (pars$type == "sac" & pars$name == "peadj")), ,
+                     drop = FALSE]
+    zone_states <- nwsrfsr::consuse(input, zone_pars, cfs = TRUE)
+    zone_states[match(keys, make_date_key(zone_states)), setdiff(names(zone_states), day_cols),
+                drop = FALSE]
+  })
+
+  # Preserve the existing order: all zones for qnat, then all zones for qadj,
+  # and so on. A day omitted from a zone's calculation stays missing for it.
+  for (variable in names(by_zone[[1L]])) {
+    for (i in seq_along(zones)) {
+      states[[paste0(variable, "_", zones[i])]] <- by_zone[[i]][[variable]]
+    }
+  }
+  states
+}

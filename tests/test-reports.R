@@ -251,6 +251,7 @@ test_that("SNAI1 emits only routing diagnostics and checks the winning routed su
   save_report_test_run(basin, "results_por_01", shift_sf = TRUE)
   replay <- prepare_outlet_replay(basin, "results_por_01")
   expect_true(is.null(prepare_local_diagnostics(replay)))
+  expect_true(is.null(prepare_consuse_diagnostics(replay)))
   routed <- prepare_routed_diagnostics(replay)
   expect_identical(names(routed$flow), c(names(replay$grid), "SHYI1"))
   expect_identical(names(routed$states), c(names(replay$grid), "routed_SHYI1", "lag_time_SHYI1",
@@ -259,4 +260,102 @@ test_that("SNAI1 emits only routing diagnostics and checks the winning routed su
   expect_false(identical(routed$flow$SHYI1, replay$instantaneous$sim_flow_cfs))
   replay$run$lagk_route <- replay$run$lagk_route + 1
   expect_error(prepare_routed_diagnostics(replay), "Routed flows do not sum.*SHYI1")
+})
+
+# Use explicit per-zone calls as the reference. Build their PET inputs from
+# UTC timestamps and verify the derived net diversion against the saved outlet.
+expect_consuse_replay <- function(replay, zones) {
+  run <- replay$run
+  outlet <- serialize(list(run$sim, replay$instantaneous, replay$daily), NULL)
+  states <- prepare_consuse_diagnostics(replay)
+  flow <- run$sacsnow_sf + if (run$upflow_logic) run$lagk_route else 0
+  if (run$chanloss_logic) {
+    flow <- nwsrfsr::chanloss(flow, run$forcings[1L], run$dt_hours, run$pars)
+  }
+  grid <- replay$grid
+  daily <- nwsrfsr::sim_to_daily(flow, obs = FALSE, ts = grid, spinup_years = 0L)
+  date_cols <- c("year", "month", "day")
+  expect_identical(states[date_cols], daily[date_cols])
+
+  timestamp <- ISOdatetime(grid$year, grid$month, grid$day, grid$hour, 0L, 0L, tz = "UTC")
+  pet_dates <- as.Date(c(timestamp - 3600, tail(timestamp, 1L)), tz = "UTC")
+  groups <- split(seq_along(pet_dates), format(pet_dates))
+  groups <- groups[format(daily$date)]
+  cu_vars <- c("qnat", "qadj", "qdiv", "qrfin", "qrfout", "qol", "qcd", "ce", "rfstor")
+  labels <- as.vector(outer(zones, cu_vars, function(z, v) paste0(v, "_", z)))
+  expect_identical(names(states), c(date_cols, labels))
+  diversions <- lapply(zones, function(zone) {
+    pet <- run$forcings[[zone]]$pet_mm
+    samples <- c(pet, tail(pet, 1L))
+    input <- daily[date_cols]
+    input$flow <- daily$sim_cfs
+    input$pet <- vapply(groups, function(rows) sum(samples[rows]), numeric(1L))
+    pars <- run$pars[run$pars$zone == zone, ]
+    expected <- nwsrfsr::consuse(input, pars, cfs = TRUE)
+    for (name in cu_vars) {
+      expect_equal(states[[paste0(name, "_", zone)]], expected[[name]],
+                   tolerance = 1e-12, info = paste(zone, name))
+    }
+    expect_true(any(expected$qdiv > 0), zone)
+    expected$qdiv - expected$qrfout
+  })
+
+  # The pinned package applies the daily net diversion to instantaneous flow
+  # at the next day boundary, with midnight assigned to the previous interval.
+  index <- pmin(findInterval(as.numeric(timestamp) - 1, as.numeric(daily$date + 1L) * 86400) + 1L,
+                nrow(daily))
+  expected_outlet <- pmax(flow - Reduce(`+`, diversions)[index], 0)
+  expect_equal(expected_outlet, run$sim, tolerance = 1e-12)
+  expect_identical(serialize(list(replay$run$sim, replay$instantaneous, replay$daily), NULL), outlet)
+  states
+}
+
+test_that("SFLN2 CONSUSE states match explicit calls on the post-loss daily input", {
+  tmp <- tempfile("reports_sfln2_cu_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  basin <- copy_basin_inputs(REPO_ROOT, "2zone", "SFLN2", tmp)
+  save_report_test_run(basin, "results_por_01")
+  replay <- prepare_outlet_replay(basin, "results_por_01")
+  expect_true(replay$run$chanloss_logic && replay$run$consuse_logic)
+  states <- expect_consuse_replay(replay, "SFLN2-CU")
+  expect_identical(make_date_key(states), make_date_key(replay$daily))
+  expect_true(any(abs(states[["qadj_SFLN2-CU"]] - replay$daily$sim_flow_cfs) > 1e-6))
+})
+
+test_that("Two recognized CU zones retain separate states with routed inflow", {
+  tmp <- tempfile("reports_two_cu_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  basin <- copy_basin_inputs(REPO_ROOT, "2zone", "SFLN2", tmp)
+  upstream <- copy_basin_inputs(REPO_ROOT, "routing_reach", "SNAI1", tmp)
+  mapping <- test_model_mapping(basin)
+  base <- parameter_table(mapping)
+  cu <- base[base$zone == "SFLN2-CU", ]
+  cu_file <- file.path(basin, "forcing_por_SFLN2-CU.csv")
+  forcing <- read_csv_df(cu_file)
+  unlink(cu_file)
+  zones <- c("SFLN2-1-CU", "SFLN2-2-CU")
+  cu_rows <- lapply(seq_along(zones), function(i) {
+    write_csv_df(forcing, file.path(basin, paste0("forcing_por_", zones[i], ".csv")))
+    rows <- transform(cu, zone = zones[i])
+    area <- rows$name %in% c("zone_area", "area_km2")
+    rows$value[area] <- rows$value[area] * c(0.35, 0.65)[i]
+    rows
+  })
+  route <- parameter_table(test_model_mapping(upstream))
+  route <- route[route$type == "lagk", ]
+  limits <- mapping$limits[mapping$limits$zone != "SFLN2-CU", ]
+  map <- build_parameter_map(rbind(base[base$zone != "SFLN2-CU", ], route, do.call(rbind, cu_rows)),
+                             limits)
+
+  # SNAI1's upstream record shares SFLN2's timestamps. Include it to exercise
+  # pre-CU reconstruction with both local runoff and routed flow.
+  stopifnot(file.copy(file.path(upstream, "upflow_SHYI1.csv"), basin))
+  save_report_test_run(basin, "results_por_01", map, shift_sf = TRUE)
+  replay <- prepare_outlet_replay(basin, "results_por_01")
+  expect_true(replay$run$upflow_logic && replay$run$consuse_logic)
+  states <- expect_consuse_replay(replay, zones)
+  expect_identical(make_date_key(states), make_date_key(replay$daily))
+  expect_false(identical(states[["qdiv_SFLN2-1-CU"]], states[["qdiv_SFLN2-2-CU"]]))
 })
