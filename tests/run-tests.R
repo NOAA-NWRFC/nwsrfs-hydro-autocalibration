@@ -4,6 +4,7 @@
 #
 # Usage (from anywhere):
 #   Rscript tests/run-tests.R
+#   NWSRFS_TEST_CONFIGURATIONS=1 Rscript tests/run-tests.R
 #
 # Written by Cameron Bracken and Geoffrey Walters (2025-2026)
 # Please see the LICENSE file for license information
@@ -58,6 +59,10 @@ test_files <- c(
   "test-cv-plots.R",
   "test-cwd-and-plots.R"
 )
+
+if (identical(Sys.getenv("NWSRFS_TEST_CONFIGURATIONS"), "1")) {
+  test_files <- c(test_files, "test-configurations.R")
+}
 
 for (tf in test_files) {
   source(file.path(.tests_dir, tf))
