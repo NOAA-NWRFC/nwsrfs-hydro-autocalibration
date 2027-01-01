@@ -17,6 +17,8 @@ jobs:
   pipeline:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    env:
+      SMOKE_RUNS: ci-smoke
     strategy:
       fail-fast: false
       matrix:
@@ -25,13 +27,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The version renv.lock was built against. Disable use-public-rspm so
-      # setup-r does not override renv.lock's frozen Posit Package Manager
-      # snapshot URL with /cran/latest (which breaks binary installs after new
-      # package releases), and skip Homebrew R CMD check utils on macOS.
+      # Read the R version from renv.lock. Keep its frozen Posit Package
+      # Manager repository and skip extra R CMD check utilities on macOS.
       - uses: r-lib/actions/setup-r@v2
         with:
-          r-version: '4.6.2'
+          r-version: renv
           use-public-rspm: false
           install-macos-utils: false
 
@@ -39,92 +39,135 @@ jobs:
 
       - name: Report the environment
         shell: bash
-        run: Rscript -e 'sessionInfo(); cat("cores:", parallel::detectCores(), "\n")'
+        run: |
+          Rscript -e 'stopifnot(as.character(packageVersion("nwsrfsr")) == "1.1.1"); sessionInfo(); cat("cores:", parallel::detectCores(), "\n")'
 
-      # The cluster backend on its own. When this fails the message points at
-      # worker startup instead of at whichever calibration happened to run first.
+      # Check cluster startup separately so a worker failure points to the
+      # backend instead of whichever calibration happened to run first.
       - name: Parallel backend, platform default
         shell: bash
         run: Rscript tests/test-parallel.R
 
-      # PSOCK is what Windows gets. Running it on Linux and macOS as well means a
-      # bootstrap that only works under FORK gets caught on every platform.
+      # Windows already uses PSOCK. Force it on Unix as well.
       - name: Parallel backend, forced PSOCK
         if: runner.os != 'Windows'
         shell: bash
         run: Rscript tests/test-parallel.R PSOCK
 
-      # Unit, regression, optimizer bounds/determinism, bootstrap suffstats parity,
-      # --seed determinism (FORK & PSOCK), any-cwd, and base-R plotting tests.
+      # Every runner covers the standard suite. Linux adds the eight-basin
+      # matrix to that same invocation so the standard tests run once per job.
       - name: Run archival test suite
         shell: bash
-        run: Rscript tests/run-tests.R
+        env:
+          NWSRFS_TEST_CONFIGURATIONS: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: |
+          mkdir -p "$SMOKE_RUNS"
+          Rscript tests/run-tests.R 2>&1 | tee "$SMOKE_RUNS/test-suite.log"
 
-      # Iteration counts here are far below a usable calibration. The point is to
-      # drive every parallel path end to end, not to converge on anything.
-      - name: Calibrate 1 zone, period of record
-        shell: bash
-        run: Rscript run-controller.R --dir runs/1zone --basin FSSO3 --objfun kge_NULL --iterations 100 --num_cores 2 --seed 42 --overwrite
-
-      - name: Calibrate 1 zone, cross validation folds
+      # Copy only input CSVs. Generated smoke reports stay separate from the
+      # checked-in basins and are available for inspection on failure.
+      - name: Copy smoke-test basin inputs
         shell: bash
         run: |
-          for fold in 1 2 3 4; do
-            Rscript run-controller.R --dir runs/1zone --basin FSSO3 --objfun kge_NULL \
-              --cvfold "$fold" --iterations 100 --num_cores 2 --seed "$((42 + fold))" --overwrite
+          for source in runs/1zone/{DSBT2,FSSO3} runs/2zone/{SFLN2,SAKW1} runs/routing_reach/SNAI1; do
+            destination="$SMOKE_RUNS/${source##*/}"
+            mkdir -p "$destination"
+            cp "$source"/*.csv "$destination/"
           done
 
-      - name: Postprocess 1 zone
+      # Five DDS iterations exercise search, export and saved-winner replay
+      # without using a calibration-sized budget.
+      - name: Calibrate period-of-record and CV smoke runs
         shell: bash
-        run: Rscript postprocess.R --dir runs/1zone --basins FSSO3
+        run: |
+          common=(--dir "$SMOKE_RUNS" --iterations 5 --num_cores 2 --overwrite)
 
-      # cv-plots.R builds its own cluster and bootstrap, separately from the one
-      # in ep_dds, so it needs covering too.
+          Rscript run-controller.R "${common[@]}" --basin FSSO3 --objfun kge_NULL --seed 42
+          for fold in 1 2 3 4; do
+            Rscript run-controller.R "${common[@]}" --basin FSSO3 --objfun kge_NULL \
+              --cvfold "$fold" --seed "$((42 + fold))"
+          done
+          Rscript run-controller.R "${common[@]}" --basin DSBT2 --objfun kge_NULL \
+            --seed 45 --shift_sf --forcing_adj none
+          Rscript run-controller.R "${common[@]}" --basin SFLN2 --objfun lognse_kge --seed 101
+          Rscript run-controller.R "${common[@]}" --basin SAKW1 --objfun lognse_kge --seed 102
+          Rscript run-controller.R "${common[@]}" --basin SNAI1 --objfun kge_NULL --seed 103
+
+      - name: Postprocess selected runs
+        shell: bash
+        run: |
+          Rscript postprocess.R --dir "$SMOKE_RUNS" --basins FSSO3 \
+            --run results_por_01 results_cv_1_01 results_cv_2_01 results_cv_3_01 results_cv_4_01
+          Rscript postprocess.R --dir "$SMOKE_RUNS" --basins DSBT2 SFLN2 SAKW1 SNAI1 \
+            --run results_por_01
+
+      # CV plotting starts and seeds its own worker cluster.
       - name: Cross validation plots
         shell: bash
-        run: Rscript cv-plots.R --dir runs/1zone --basins FSSO3 --num_cores 2 --n_boot 1000 --seed 42
+        run: Rscript cv-plots.R --dir "$SMOKE_RUNS" --basins FSSO3 --num_cores 2 --n_boot 20 --seed 42
 
-      # SFLN2 has a consumptive use zone and channel loss, SAKW1 routes an
-      # upstream point through lagk. Between them they reach the model paths
-      # FSSO3 does not.
-      - name: Calibrate 2 zone with consumptive use
-        shell: bash
-        run: Rscript run-controller.R --dir runs/2zone --basin SFLN2 --objfun lognse_kge --iterations 100 --num_cores 2 --seed 101 --overwrite
-
-      - name: Calibrate 2 zone with upstream routing
-        shell: bash
-        run: Rscript run-controller.R --dir runs/2zone --basin SAKW1 --objfun lognse_kge --iterations 100 --num_cores 2 --seed 102 --overwrite
-
-      - name: Postprocess 2 zone basins
-        shell: bash
-        run: Rscript postprocess.R --dir runs/2zone --basins SFLN2 SAKW1
-
-      - name: Check the expected outputs exist
+      - name: Check native-timestep and component reports
         shell: bash
         run: |
-          set -e
-          for f in runs/1zone/FSSO3/results_por_01/pars_optimal.csv \
-                   runs/1zone/FSSO3/results_por_01/run_summary.txt \
-                   runs/1zone/FSSO3/results_por_01/optimal_daily.csv \
-                   runs/1zone/FSSO3/results_cv_4_01/pars_optimal.csv \
-                   runs/1zone/cv_plots/FSSO3_CV_Plot.png \
-                   runs/2zone/SFLN2/results_por_01/pars_optimal.csv \
-                   runs/2zone/SFLN2/results_por_01/optimal_consuse_states.csv \
-                   runs/2zone/SAKW1/results_por_01/pars_optimal.csv \
-                   runs/2zone/SAKW1/results_por_01/lagk_tables.csv; do
-            if [ ! -s "$f" ]; then echo "missing or empty: $f"; exit 1; fi
-            echo "ok: $f"
+          require_file() {
+            if [ ! -s "$1" ]; then echo "missing or empty: $1"; exit 1; fi
+            echo "ok: $1"
+          }
+
+          for basin in DSBT2 FSSO3 SFLN2 SAKW1 SNAI1; do
+            por="$SMOKE_RUNS/$basin/results_por_01"
+            for report in pars_optimal.csv run_summary.txt optimal_daily.csv plots/monthly.pdf; do
+              require_file "$por/$report"
+            done
           done
 
-      # Only the generated output, the basin inputs are already in the repo.
-      - name: Upload run output
+          dsbt="$SMOKE_RUNS/DSBT2/results_por_01"
+          fsso="$SMOKE_RUNS/FSSO3/results_por_01"
+          snai="$SMOKE_RUNS/SNAI1/results_por_01"
+          for report in optimal_3hr_inst.csv optimal_states_3hr.csv uh_3hr_DSBT2-1.csv; do
+            require_file "$dsbt/$report"
+          done
+          for report in optimal_6hr_inst.csv optimal_states_6hr.csv uh_6hr_FSSO3-1.csv adc_FSSO3-1.csv; do
+            require_file "$fsso/$report"
+          done
+          for report in optimal_6hr_inst.csv optimal_routed_flow.csv optimal_routed_states.csv lagk_tables.csv; do
+            require_file "$snai/$report"
+          done
+          require_file "$SMOKE_RUNS/SFLN2/results_por_01/optimal_consuse_states.csv"
+          require_file "$SMOKE_RUNS/SAKW1/results_por_01/lagk_tables.csv"
+
+          for fold in 1 2 3 4; do
+            cv="$SMOKE_RUNS/FSSO3/results_cv_${fold}_01"
+            for report in pars_optimal.csv validation_daily.csv validation_6hr_inst.csv validation_states_6hr.csv; do
+              require_file "$cv/$report"
+            done
+          done
+          require_file "$SMOKE_RUNS/cv_plots/FSSO3_CV_Plot.png"
+
+          # Rain-only and routing-only runs omit inactive component reports.
+          # Unit hydrographs here use the native three- or six-hour timestep.
+          for f in "$dsbt"/adc_*.csv "$dsbt"/fa_factors.csv "$dsbt"/optimal_6hr_inst.csv \
+                   "$snai"/adc_*.csv "$snai"/uh_*.csv "$snai"/fa_factors.csv "$snai"/optimal_states_*.csv \
+                   "$SMOKE_RUNS"/*/results_*/uh_1hr_*.csv "$SMOKE_RUNS"/*/results_*/cold_states_*.csv; do
+            if [ -e "$f" ]; then echo "unexpected report: $f"; exit 1; fi
+          done
+          IFS= read -r rain_states < "$dsbt/optimal_states_3hr.csv"
+          if grep -Eq '(^|,)(swe|aesc|ptps)_' <<< "$rain_states"; then
+            echo "unexpected snow state in DSBT2"
+            exit 1
+          fi
+
+      # The suite log is available even if a test fails before the smoke runs.
+      # Include generated reports without re-uploading the copied basin inputs.
+      - name: Upload failure logs and reports
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: runs-${{ matrix.os }}
           path: |
-            runs/**/results_*/
-            runs/**/cv_plots/
+            ci-smoke/test-suite.log
+            ci-smoke/*/results_*/
+            ci-smoke/cv_plots/
           if-no-files-found: ignore
           retention-days: 7
 
@@ -137,7 +180,7 @@ jobs:
 
       - uses: r-lib/actions/setup-r@v2
         with:
-          r-version: '4.6.2'
+          r-version: renv
           use-public-rspm: false
 
       - uses: r-lib/actions/setup-renv@v2
