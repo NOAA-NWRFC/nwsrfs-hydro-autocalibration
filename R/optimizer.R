@@ -6,97 +6,10 @@
 # Dependencies: base R, nwsrfsr, and sibling modules in R/
 # (cli.R, cluster.R, metrics.R, obj_fun.R).
 
-# Update default parameter table with a vector of candidate parameter values.
-update_params <- function(p, p_names, default_pars) {
-  updated_pars <- as.data.frame(default_pars, stringsAsFactors = FALSE)
-  updated_pars$p_name <- paste0(updated_pars$name, "_", updated_pars$zone)
-  idx <- match(updated_pars$p_name, p_names)
-  hit <- !is.na(idx)
-  if (any(hit)) {
-    updated_pars$value[hit] <- unname(p[idx[hit]])
-  }
-  updated_pars <- updated_pars[order(updated_pars$zone, updated_pars$name), , drop = FALSE]
-  rownames(updated_pars) <- NULL
-  updated_pars
-}
-
-#' Mirror Zone 1 parameters onto any consumptive-use (CU) zones, preserving
-#' each CU zone's own area, `peadj_*` parameters, and `type == "consuse"` rows.
-update_cu_params <- function(pars, zone1_name, cu_zones) {
-  pars <- as.data.frame(pars, stringsAsFactors = FALSE)
-  if (!"p_name" %in% names(pars)) {
-    pars$p_name <- paste0(pars$name, "_", pars$zone)
-  }
-  zone1_pars <- pars[pars$zone == zone1_name, , drop = FALSE]
-
-  for (cu_zone_name in cu_zones) {
-    cu_zone_pars <- zone1_pars[substr(zone1_pars$name, 1L, 6L) != "peadj_", , drop = FALSE]
-    cu_zone_area <- pars$value[pars$zone == cu_zone_name & pars$name == "zone_area"]
-    cu_zone_peadj <- pars[
-      substr(pars$name, 1L, 6L) == "peadj_" & pars$zone == cu_zone_name & pars$type == "sac",
-      ,
-      drop = FALSE
-    ]
-
-    cu_zone_pars$zone <- cu_zone_name
-    cu_zone_pars$p_name <- paste0(cu_zone_pars$name, "_", cu_zone_pars$zone)
-
-    keep_other <- pars$zone != cu_zone_name | pars$type == "consuse"
-    pars <- rbind(pars[keep_other, , drop = FALSE], cu_zone_pars, cu_zone_peadj)
-    pars$value[pars$zone == cu_zone_name & pars$name == "zone_area"] <- cu_zone_area
-  }
-  pars <- pars[order(pars$zone, pars$name), , drop = FALSE]
-  rownames(pars) <- NULL
-  pars
-}
-
 # Daily diagnostics use finite pairs from the already masked, post-warmup simulation.
 daily_diagnostic_pairs <- function(daily) {
   keep <- is.finite(daily$sim_flow_cfs) & is.finite(daily$flow_cfs)
   daily[keep, c("sim_flow_cfs", "flow_cfs"), drop = FALSE]
-}
-
-#' Convert 6-hour instantaneous flow to 6-hour period average (and optionally daily mean).
-inst_to_ave <- function(forcing, sim_flow_cfs, agg_to_daily = FALSE) {
-  f1 <- forcing[[1L]]
-  n <- length(sim_flow_cfs)
-  ave <- if (n >= 2L) {
-    c((sim_flow_cfs[-n] + sim_flow_cfs[-1L]) * 0.5, NA_real_)
-  } else {
-    sim_flow_cfs
-  }
-  if (n >= 2L) {
-    if (!anyNA(sim_flow_cfs)) {
-      ave[n] <- ave[n - 1L]
-    } else {
-      ave <- fill_na_locf(ave)
-    }
-  }
-
-  if (agg_to_daily) {
-    day_key <- make_date_key(f1, c("year", "month", "day"))
-    uniq_days <- unique(day_key)
-    day_id <- match(day_key, uniq_days)
-    first_of_day <- match(uniq_days, day_key)
-    day_means <- as.numeric(rowsum(ave, day_id, reorder = TRUE, na.rm = FALSE)) /
-      tabulate(day_id, nbins = length(uniq_days))
-    data.frame(
-      year = f1$year[first_of_day],
-      month = f1$month[first_of_day],
-      day = f1$day[first_of_day],
-      sim_flow_cfs = day_means,
-      stringsAsFactors = FALSE
-    )
-  } else {
-    data.frame(
-      year = f1$year,
-      month = f1$month,
-      day = f1$day,
-      hour = f1$hour,
-      sim_flow_cfs = ave,
-      stringsAsFactors = FALSE
-    )
-  }
 }
 
 validate_objective_score <- function(score, require_finite = TRUE) {

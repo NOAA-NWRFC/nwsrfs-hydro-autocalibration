@@ -70,6 +70,7 @@ prepare_outlet_replay <- function(basin_dir, run_dir) {
 
   model$settings <- settings
   model["fold"] <- list(fold)  # Keep an explicit NULL for period-of-record runs.
+  model$fold_keys <- fold_keys
   model$daily <- daily_table
   model$daily_dates <- daily$date
   model$instantaneous <- instantaneous
@@ -246,7 +247,7 @@ prepare_forcing_factors <- function(run, selection) {
   adjustments <- effective_forcing_adjustments(run, selection)
   if (!length(adjustments)) return(NULL)
 
-  # Keep the model's runoff-zone order and exclude any CU-only forcing.
+  # Keep the model's runoff-zone order, including any zones that also run CU.
   forcing <- run$forcing_raw[run$zone_names]
   if (isTRUE(run$area_elev_logic)) {
     # RSnwElev derives precipitation type before monthly adjustments. It
@@ -302,4 +303,54 @@ prepare_native_report_tables <- function(replay) {
     tables[["lagk_tables.csv"]] <- do.call(cbind, by_reach)
   }
   tables
+}
+
+# Name and split a complete diagnostic table for export. Absent components
+# contribute no files. NULL fold keys denote a period-of-record replay,
+# while an empty match for an active CV table still produces a CSV header.
+split_report_table <- function(table, filenames, validation_keys, time_cols) {
+  if (is.null(table)) return(list())
+  if (is.null(validation_keys)) return(setNames(list(table), filenames[1L]))
+
+  in_validation <- make_date_key(table, time_cols) %in% validation_keys
+  setNames(list(table[!in_validation, , drop = FALSE], table[in_validation, , drop = FALSE]),
+           filenames)
+}
+
+# Prepare all CSVs before the caller writes anything for this run. Component
+# calculations use the entire record, including warmup and withheld dates.
+prepare_replay_reports <- function(replay) {
+  local <- prepare_local_diagnostics(replay)
+  routed <- prepare_routed_diagnostics(replay)
+  consuse <- prepare_consuse_diagnostics(replay)
+  native <- prepare_native_report_tables(replay)
+
+  # Split on the keys in each table. Routing and local states use timestamps;
+  # CONSUSE uses daily dates from its own pre-diversion aggregation.
+  filenames <- run_output_filenames(replay$dt_hours)
+  split_daily <- function(table, filenames) {
+    split_report_table(table, filenames, replay$fold_keys$daily, c("year", "month", "day"))
+  }
+  split_inst <- function(table, filenames) {
+    split_report_table(table, filenames, replay$fold_keys$inst, names(replay$grid))
+  }
+  c(
+    split_daily(replay$daily, c("optimal_daily.csv", "validation_daily.csv")),
+    split_inst(replay$instantaneous, filenames[c("optimal_inst", "validation_inst")]),
+    split_inst(local, filenames[c("optimal_states", "validation_states")]),
+    split_inst(routed$flow, c("optimal_routed_flow.csv", "validation_routed_flow.csv")),
+    split_inst(routed$states, c("optimal_routed_states.csv", "validation_routed_states.csv")),
+    split_daily(consuse, c("optimal_consuse_states.csv", "validation_consuse_states.csv")),
+    native
+  )
+}
+
+# The performance plots need paired flows and dates. Use the full replay's
+# warmup mask for both periods so withholding a fold never restarts spin-up.
+report_plot_pairs <- function(replay, validation = FALSE) {
+  daily <- replay$daily
+  mask <- replay$masks$daily
+  keep <- mask$eligible & mask$validation == validation &
+    is.finite(daily$flow_cfs) & is.finite(daily$sim_flow_cfs)
+  daily[keep, , drop = FALSE]
 }
