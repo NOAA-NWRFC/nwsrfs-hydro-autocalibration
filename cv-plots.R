@@ -363,84 +363,73 @@ process_basin_cv <- function(basin, basin_seed) {
 
   # Bootstrap the period-of-record reference
 
-  # Use the existing coverage rule to build the POR sampling pool. October
-  # through December are assigned to the following water year above.
-  wy_tab <- table(por_results_runs_best$wyear)
-  wy_population <- sort(as.integer(names(wy_tab)[wy_tab > 360L]))
-
-  # Estimate the typical validation length by counting January 1 dates in
-  # eligible years for each fold, then rounding the mean fold count.
-  cv_wy_sub <- cv_results_runs_best[
-    cv_results_runs_best$period == "valid" &
-      cv_results_runs_best$month == 1L &
-      cv_results_runs_best$day == 1L &
-      cv_results_runs_best$year %in% wy_population,
-    ,
-    drop = FALSE
-  ]
-  cv_avg_length <- as.integer(round(mean(as.numeric(table(cv_wy_sub$fold))), 0))
-
-  if (!is.finite(cv_avg_length) || cv_avg_length < 1L) {
-    cat("\t!!Skipping ", basin, " as no complete post-warmup water years are available for bootstrap!!\n", sep = "")
-    return(invisible(NULL))
-  }
-
-  # Prepare reusable water-year summaries once so each draw can combine
-  # statistics without rebuilding daily flow tables.
-  bs_stats <- prepare_bootstrap_stats(
-    sim_daily = por_results_runs_best,
-    sim_95th = por_results_runs_best_95th,
-    wy_pool = wy_population,
-    inst_logic = logic_inst
-  )
-
-  boot_counts <- split_boot_counts(n_boot, n_cores)
-  n_workers <- length(boot_counts)
-
-  cat("\tPerforming Stationary Bootstrapping (", n_boot, " draws on ", n_workers, " worker(s))..... ", sep = "")
-
-  if (n_workers == 1L) {
-    RNGkind("L'Ecuyer-CMRG")
-    set.seed(basin_seed)
-    bs_performance <- run_bootstrap_chunk(bs_stats, sample_size = cv_avg_length, bs_iter = boot_counts[1L])
-  } else {
-    my_cluster <- make_worker_cluster(n_workers)
-    on.exit(try(parallel::stopCluster(my_cluster), silent = TRUE), add = TRUE)
-
-    # Allocate reproducible worker streams from the basin seed while keeping
-    # the first stream on the main process.
-    RNGkind("L'Ecuyer-CMRG")
-    set.seed(basin_seed)
-    master_stream <- globalenv()$.Random.seed
-    assign(".Random.seed", parallel::nextRNGStream(master_stream), envir = .GlobalEnv)
-    parallel::clusterSetRNGStream(cl = my_cluster, iseed = NULL)
-    assign(".Random.seed", master_stream, envir = .GlobalEnv)
-
-    # Load worker dependencies by absolute path. Workers receive the prepared
-    # statistics and their draw count, with no basin discovery or file reads.
-    r_dir_local <- R_DIR
-    parallel::clusterExport(my_cluster, "r_dir_local", envir = environment())
-    parallel::clusterEvalQ(my_cluster, {
-      sys.source(file.path(r_dir_local, "cli.R"), envir = .GlobalEnv)
-      sys.source(file.path(r_dir_local, "metrics.R"), envir = .GlobalEnv)
-      sys.source(file.path(r_dir_local, "cv_metrics.R"), envir = .GlobalEnv)
-      NULL
-    })
-
-    bs_parallel <- parallel::clusterApply(
-      cl = my_cluster,
-      x = boot_counts,
-      fun = function(iters, stats_obj, samp_sz) {
-        run_bootstrap_chunk(stats_obj, sample_size = samp_sz, bs_iter = iters)
-      },
-      stats_obj = bs_stats,
-      samp_sz = cv_avg_length
+  # The reference samples complete water years. Use date coverage from the
+  # eligible reports, regardless of observation gaps. An unsupported fold
+  # retains its CV metrics and contributes no years to the shared draw length.
+  boot_plan <- cv_bootstrap_plan(por_results_runs_best, cv_results_runs_best, basin)
+  bs_performance <- data.frame()
+  if (boot_plan$sample_size > 0L) {
+    # Prepare reusable water-year summaries once so each draw can combine
+    # statistics without rebuilding daily flow tables.
+    bs_stats <- prepare_bootstrap_stats(
+      sim_daily = por_results_runs_best,
+      sim_95th = por_results_runs_best_95th,
+      wy_pool = boot_plan$pool,
+      inst_logic = logic_inst
     )
-    bs_performance <- rbind_dfs(bs_parallel)
-  }
 
-  bs_performance$fold <- "BS"
-  cat("Done\n")
+    boot_counts <- split_boot_counts(n_boot, n_cores)
+    n_workers <- length(boot_counts)
+
+    cat("\tPerforming Stationary Bootstrapping (", n_boot, " draws on ", n_workers,
+        " worker(s), ", boot_plan$sample_size, " water year(s) per draw for fold(s) ",
+        paste(boot_plan$folds, collapse = ", "), ")..... ", sep = "")
+
+    if (n_workers == 1L) {
+      RNGkind("L'Ecuyer-CMRG")
+      set.seed(basin_seed)
+      bs_performance <- run_bootstrap_chunk(bs_stats, sample_size = boot_plan$sample_size, bs_iter = boot_counts[1L])
+    } else {
+      my_cluster <- make_worker_cluster(n_workers)
+      on.exit(try(parallel::stopCluster(my_cluster), silent = TRUE), add = TRUE)
+
+      # Allocate reproducible worker streams from the basin seed while keeping
+      # the first stream on the main process.
+      RNGkind("L'Ecuyer-CMRG")
+      set.seed(basin_seed)
+      master_stream <- globalenv()$.Random.seed
+      assign(".Random.seed", parallel::nextRNGStream(master_stream), envir = .GlobalEnv)
+      parallel::clusterSetRNGStream(cl = my_cluster, iseed = NULL)
+      assign(".Random.seed", master_stream, envir = .GlobalEnv)
+
+      # Load worker dependencies by absolute path. Workers receive the prepared
+      # statistics and their draw count, with no basin discovery or file reads.
+      r_dir_local <- R_DIR
+      parallel::clusterExport(my_cluster, "r_dir_local", envir = environment())
+      parallel::clusterEvalQ(my_cluster, {
+        sys.source(file.path(r_dir_local, "cli.R"), envir = .GlobalEnv)
+        sys.source(file.path(r_dir_local, "metrics.R"), envir = .GlobalEnv)
+        sys.source(file.path(r_dir_local, "cv_metrics.R"), envir = .GlobalEnv)
+        NULL
+      })
+
+      bs_parallel <- parallel::clusterApply(
+        cl = my_cluster,
+        x = boot_counts,
+        fun = function(iters, stats_obj, samp_sz) {
+          run_bootstrap_chunk(stats_obj, sample_size = samp_sz, bs_iter = iters)
+        },
+        stats_obj = bs_stats,
+        samp_sz = boot_plan$sample_size
+      )
+      bs_performance <- rbind_dfs(bs_parallel)
+    }
+
+    bs_performance$fold <- "BS"
+    cat("Done\n")
+  } else {
+    message("No supported bootstrap comparisons for ", basin, "; writing CV metrics only")
+  }
 
   # Write the comparison and optionally clean up
 
@@ -455,13 +444,14 @@ process_basin_cv <- function(basin, basin_seed) {
     cv_performance = cv_performance,
     basin = basin,
     caption = caption,
-    filepath = out_png
+    filepath = out_png,
+    bootstrap_folds = boot_plan$folds
   )
   cat("\t", out_png, " saved\n", sep = "")
   # Cleanup is only reached after successful comparison and plotting. Its
   # scope is the compatible losing runs that had finite scores. A run with
   # no finite score was ineligible for selection and is kept for inspection.
-  if (delete_dir) {
+  if (delete_dir && boot_plan$sample_size > 0L) {
     for (d_dir in unlist(cv_losing_runs, use.names = FALSE)) {
       unlink(file.path(basin_dir, d_dir), recursive = TRUE, force = TRUE)
     }

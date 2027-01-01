@@ -363,8 +363,11 @@ test_that("CV cleanup ranks by combined NKGE, then calibration NKGE, then direct
   dir.create(b_dir, recursive = TRUE)
   on.exit(unlink(tmp, recursive = TRUE, force = TRUE), add = TRUE)
 
-  # After warmup, the calibration and validation years have identical observations.
-  dates <- seq(as.Date("2000-01-02"), as.Date("2002-12-31"), by = "day")
+  # After warmup, the calibration and validation water years have identical
+  # observations. Use a complete validation water year to exercise cleanup
+  # after a successful bootstrap comparison.
+  dates <- seq(as.Date("1999-10-02"), as.Date("2002-09-30"), by = "day")
+  withheld <- dates >= as.Date("2001-10-01")
   daily <- data.frame(year = as.integer(format(dates, "%Y")),
                       month = as.integer(format(dates, "%m")),
                       day = as.integer(format(dates, "%d")))
@@ -376,8 +379,9 @@ test_that("CV cleanup ranks by combined NKGE, then calibration NKGE, then direct
   # same period as the preceding day so December stays comparable across years.
   last_sample <- function(inst) {
     endpoint <- tail(inst, 1L)
-    endpoint$year <- 2003L
-    endpoint$month <- endpoint$day <- 1L
+    endpoint$year <- 2002L
+    endpoint$month <- 10L
+    endpoint$day <- 1L
     endpoint$hour <- 0L
     rbind(inst, endpoint)
   }
@@ -387,7 +391,7 @@ test_that("CV cleanup ranks by combined NKGE, then calibration NKGE, then direct
     # Request instantaneous high-flow metrics without supplying observations at
     # that cadence. Daily observations must still decide the combined winner.
     write_run_settings(file.path(path, "run_settings.txt"), cv_test_settings("kge_kge"))
-    cal <- if (is.null(val_bias)) daily else daily[daily$year < 2002L, ]
+    cal <- if (is.null(val_bias)) daily else daily[!withheld, ]
     cal$sim_flow_cfs <- cal$flow_cfs + cal_bias * ave(cal$flow_cfs, cal$year, cal$month)
     write_csv_df(cal, file.path(path, "optimal_daily.csv"))
     inst <- cv_test_inst(cal)
@@ -395,7 +399,7 @@ test_that("CV cleanup ranks by combined NKGE, then calibration NKGE, then direct
     if (is.null(val_bias)) inst <- last_sample(inst)
     write_csv_df(inst, file.path(path, "optimal_6hr_inst.csv"))
     if (!is.null(val_bias)) {
-      val <- daily[daily$year == 2002L, ]
+      val <- daily[withheld, ]
       val$sim_flow_cfs <- val$flow_cfs + val_bias * ave(val$flow_cfs, val$month)
       write_csv_df(val, file.path(path, "validation_daily.csv"))
       validation_inst <- cv_test_inst(val)
@@ -487,7 +491,9 @@ test_that("CV metadata conflicts preserve all runs and separate three- and six-h
                       day = as.integer(format(dates, "%d")))
   daily$flow_cfs <- daily$day + daily$month
   daily$sim_flow_cfs <- daily$flow_cfs * 1.1
-  withheld <- daily$year == 2003L
+  # Keep the compatible basins' validation period eligible for bootstrap so
+  # this fixture still exercises cleanup after a successful comparison.
+  withheld <- daily$year + (daily$month >= 10L) == 2003L
   por <- "results_por_01"
   cv <- "results_cv_1_01"
   competitor <- "results_cv_1_02"
@@ -501,7 +507,7 @@ test_that("CV metadata conflicts preserve all runs and separate three- and six-h
     dir.create(path)
     hours <- if (basin == "GOOD3") 3L else 6L
     inst <- cv_test_inst(daily, hours)
-    inst_withheld <- inst$year == 2003L
+    inst_withheld <- inst$year + (inst$month >= 10L) == 2003L
     write_csv_df(inst, file.path(path, paste0("flow_instantaneous_", basin, ".csv")))
     filenames <- run_output_filenames(hours)
 
@@ -695,4 +701,126 @@ test_that("validation metrics retain supported values independently for incomple
   expect_true(any(grepl("1 usable pairs; requires at least two pairs", one$warnings, fixed = TRUE)))
   expect_error(compute_cv_performance(complete, data.frame(fold = "1"), TRUE, "TESTB"),
                "Expected fold, period and flow pairs")
+})
+
+# Label daily dates without relying on observed values. A missing observation
+# still occupies a day on the model grid.
+cv_test_dates <- function(dates) {
+  data.frame(year = as.integer(format(dates, "%Y")),
+             month = as.integer(format(dates, "%m")),
+             day = as.integer(format(dates, "%d")), flow_cfs = NA_real_)
+}
+
+test_that("bootstrap coverage uses exact water years independently of missing flows", {
+  dates <- seq(as.Date("1999-09-29"), as.Date("2004-10-02"), by = "day")
+  por <- cv_test_dates(dates)
+  # A missing leap day and compensating duplicate keep the row count at 366,
+  # but that water year is ineligible for the reference pool.
+  gap <- dates == as.Date("2004-02-29")
+  por[gap, ] <- por[which(gap) - 1L, ]
+
+  fold <- function(id, from, to) {
+    transform(cv_test_dates(seq(as.Date(from), as.Date(to), by = "day")), fold = id, period = "valid")
+  }
+  cv <- rbind(
+    fold("1", "1999-10-01", "2000-09-30"),
+    fold("2", "2000-01-01", "2002-09-30"),
+    fold("3", "1999-10-01", "2000-09-30"),
+    fold("3", "2001-10-01", "2002-09-30"),
+    fold("4", "2003-10-01", "2004-09-30"),
+    fold("5", "1999-10-01", "2000-02-28"),
+    fold("5", "2000-03-01", "2000-09-30")
+  )
+  warnings <- character()
+  plan <- withCallingHandlers(cv_bootstrap_plan(por, cv, "TESTB"), warning = function(w) {
+    warnings <<- c(warnings, conditionMessage(w))
+    invokeRestart("muffleWarning")
+  })
+  expect_identical(plan$pool, 2000:2003)
+  expect_identical(plan$folds, "1")
+  expect_identical(plan$sample_size, 1L)
+  expect_identical(length(warnings), 4L)
+  expect_true(any(grepl("TESTB, fold 2:.*partial water year", warnings)))
+  expect_true(any(grepl("TESTB, fold 3:.*gaps", warnings)))
+  expect_true(any(grepl("TESTB, fold 4:.*outside the complete period-of-record pool: 2004", warnings)))
+  expect_true(any(grepl("TESTB, fold 5:.*gaps", warnings)))
+
+  # A full leap-year fold has 366 calendar dates even with no observed flows.
+  expect_identical(sum(cv$fold == "1"), 366L)
+  expect_true(all(is.na(cv$flow_cfs)))
+  no_pool <- suppressWarnings(cv_bootstrap_plan(por[por$year == 2000L, ], cv[cv$fold == "1", ], "TESTB"))
+  expect_identical(no_pool$pool, integer())
+  expect_identical(no_pool$folds, character())
+  expect_identical(no_pool$sample_size, 0L)
+})
+
+test_that("CV plots retain unsupported folds and bootstrap only supported periods under PSOCK", {
+  tmp <- tempfile("cv_boot_coverage_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  basin <- "TESTB"
+  path <- file.path(tmp, basin)
+  dir.create(path)
+  start <- as.Date("1998-10-01")
+  end <- as.Date("2005-09-30")
+  dates <- seq(start, end, by = "day")
+  daily <- cv_test_dates(dates)
+  daily$flow_cfs <- daily$day + daily$month
+  daily$sim_flow_cfs <- daily$flow_cfs * 1.1
+  write_csv_df(daily, file.path(path, "flow_daily_TESTB.csv"))
+
+  # Append the midnight that closes the final daily mean. Each CV run's
+  # calibration and validation exports together reconstruct this same grid.
+  timeline <- cv_test_inst(daily)
+  last <- transform(tail(timeline, 1L), year = 2005L, month = 10L, day = 1L, hour = 0L)
+  timeline <- rbind(timeline, last)
+  inst_dates <- c(rep(dates, each = 4L), end + 1L)
+  make_run <- function(name, valid_days = as.Date(character())) {
+    run <- file.path(path, name)
+    dir.create(run)
+    write_run_settings(file.path(run, "run_settings.txt"), cv_test_settings())
+    day_valid <- dates %in% valid_days
+    inst_valid <- inst_dates %in% valid_days
+    write_csv_df(daily[!day_valid, ], file.path(run, "optimal_daily.csv"))
+    write_csv_df(timeline[!inst_valid, ], file.path(run, "optimal_6hr_inst.csv"))
+    if (length(valid_days)) {
+      write_csv_df(daily[day_valid, ], file.path(run, "validation_daily.csv"))
+      write_csv_df(timeline[inst_valid, ], file.path(run, "validation_6hr_inst.csv"))
+    }
+  }
+  make_run("results_por_01")
+  make_run("results_por_02")
+  water_year <- daily$year + (daily$month >= 10L)
+  make_run("results_cv_1_01", dates[water_year == 2000L])
+  make_run("results_cv_2_01", dates[dates >= as.Date("2001-01-01") & water_year <= 2002L])
+  make_run("results_cv_3_01", dates[water_year %in% c(2003L, 2005L)])
+
+  cmd <- c(file.path(REPO_ROOT, "cv-plots.R"), "--dir", tmp, "--basins", basin,
+           "--num_cores", "2", "--n_boot", "20", "--seed", "217")
+  env <- c("NWSRFS_CLUSTER_TYPE=PSOCK")
+  out <- file.path(tmp, "cv_plots", "TESTB_CV_Plot.png")
+  first <- run_rscript(cmd, env = env)
+  expect_identical(first$status, 0L, paste(first$output, collapse = "\n"))
+  expect_true(any(grepl("fold 2:.*partial water year", first$output)))
+  expect_true(any(grepl("fold 3:.*gaps", first$output)))
+  expect_true(any(grepl("20 draws on 2 worker(s), 1 water year(s) per draw for fold(s) 1",
+                       first$output, fixed = TRUE)))
+  expect_true(file.size(out) > 5000)
+  hash <- tools::md5sum(out)
+  second <- run_rscript(cmd, env = env)
+  expect_identical(second$status, 0L, paste(second$output, collapse = "\n"))
+  expect_identical(tools::md5sum(out), hash)
+
+  # Move the only comparable fold out of the basin. A fresh CV-only plot
+  # should still be written, and cleanup should preserve the two POR runs.
+  stopifnot(file.rename(file.path(path, "results_cv_1_01"), file.path(tmp, "complete_fixture")))
+  before <- list.files(path, recursive = TRUE)
+  unlink(out)
+  cv_only <- run_rscript(c(cmd, "--cleanup"), env = env)
+  expect_identical(cv_only$status, 0L, paste(cv_only$output, collapse = "\n"))
+  expect_true(any(grepl("No supported bootstrap comparisons for TESTB; writing CV metrics only",
+                       cv_only$output, fixed = TRUE)))
+  expect_false(any(grepl("Performing Stationary Bootstrapping", cv_only$output, fixed = TRUE)))
+  expect_true(file.size(out) > 5000)
+  expect_identical(list.files(path, recursive = TRUE), before)
 })

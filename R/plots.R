@@ -334,7 +334,8 @@ plot_monthly <- function(x, filepath) {
 # 7. Cross-validation vs stationary bootstrap summary plot (cv-plots.R)
 # ---------------------------------------------------------------------------- #
 
-plot_cv_summary <- function(bs_performance, cv_performance, basin, caption, filepath) {
+plot_cv_summary <- function(bs_performance, cv_performance, basin, caption, filepath,
+                            bootstrap_folds = NULL) {
   metric_levels <- c("nnse", "npbias", "R2", "nkge")
   master <- rbind(
     data.frame(
@@ -362,6 +363,13 @@ plot_cv_summary <- function(bs_performance, cv_performance, basin, caption, file
   on.exit(grDevices::dev.off(), add = TRUE)
 
   cv_folds <- sort(unique(as.character(master$fold[master$fold != "BS"])))
+  has_bootstrap <- any(is.finite(bs_performance$value))
+  # Keep observed CV points for all folds. Label folds outside the bootstrap
+  # comparison explicitly, and omit its legend symbol when it has no values.
+  if (is.null(bootstrap_folds) && has_bootstrap) bootstrap_folds <- cv_folds
+  fold_labels <- paste("Fold", cv_folds)
+  cv_only <- !has_bootstrap | !cv_folds %in% bootstrap_folds
+  fold_labels[cv_only] <- paste(fold_labels[cv_only], "(CV only)")
   fold_cols <- stats::setNames(
     okabe_ito_ramp(max(length(cv_folds), 1L), drop_black = TRUE)[seq_along(cv_folds)],
     cv_folds
@@ -467,11 +475,11 @@ plot_cv_summary <- function(bs_performance, cv_performance, basin, caption, file
   graphics::legend(
     "right",
     inset = c(0.01, 0),
-    legend = c("Stationary\nBootstrapping", paste("Fold", cv_folds)),
-    pch = c(22, rep(21, length(cv_folds))),
-    pt.bg = c("white", unname(fold_cols)),
+    legend = c(if (has_bootstrap) "Stationary\nBootstrapping", fold_labels),
+    pch = c(if (has_bootstrap) 22, rep(21, length(cv_folds))),
+    pt.bg = c(if (has_bootstrap) "white", unname(fold_cols)),
     col = "black",
-    pt.cex = c(1.5, rep(1.2, length(cv_folds))),
+    pt.cex = c(if (has_bootstrap) 1.5, rep(1.2, length(cv_folds))),
     bty = "n",
     y.intersp = 1.3,
     cex = 0.85,

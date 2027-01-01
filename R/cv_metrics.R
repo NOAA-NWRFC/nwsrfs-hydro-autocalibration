@@ -148,6 +148,62 @@ seasonal_volumes_by_year <- function(df, months) {
   )
 }
 
+# Bootstrap coverage -----------------------------------------------------------
+
+# Determine which validation periods the water-year bootstrap can represent.
+# Inputs are post-warmup daily reports from the selected POR and CV runs.
+# Date coverage is independent of flow availability. Return the complete POR
+# years, comparable fold IDs, and a draw length based only on those folds.
+cv_bootstrap_plan <- function(por_daily, cv_daily, basin) {
+  dates_from <- function(daily) {
+    as.Date(sprintf("%04d-%02d-%02d", daily$year, daily$month, daily$day), format = "%Y-%m-%d")
+  }
+  por_dates <- dates_from(por_daily)
+  by_year <- split(por_dates, por_daily$year + (por_daily$month >= 10L))
+  years <- as.integer(names(by_year))
+  complete <- vapply(seq_along(years), function(i) {
+    year <- years[i]
+    expected <- seq(as.Date(sprintf("%d-10-01", year - 1L)),
+                    as.Date(sprintf("%d-09-30", year)), by = "day")
+    dates <- by_year[[i]]
+    # Match actual dates rather than row counts. A leap year needs February
+    # 29, and a duplicate date cannot compensate for a missing day.
+    length(dates) == length(expected) && !anyNA(dates) && all(sort(dates) == expected)
+  }, logical(1L))
+  pool <- years[complete]
+
+  folds <- sort(unique(as.character(cv_daily$fold)))
+  validation <- cv_daily[which(cv_daily$period == "valid"), , drop = FALSE]
+  lengths <- vapply(folds, function(fold) {
+    period <- validation[which(validation$fold == fold), , drop = FALSE]
+    dates <- dates_from(period)
+    years <- sort(unique(period$year + (period$month >= 10L)))
+    missing_years <- setdiff(years, pool)
+    reason <- if (!length(dates) || anyNA(dates)) {
+      "no valid eligible validation dates"
+    } else if (anyDuplicated(dates) || any(diff(sort(dates)) != 1)) {
+      "eligible validation dates have gaps or duplicates"
+    } else if (format(min(dates), "%m-%d") != "10-01" || format(max(dates), "%m-%d") != "09-30") {
+      "eligible validation period starts or ends in a partial water year"
+    } else if (!length(pool)) {
+      "period-of-record run has no complete eligible water years"
+    } else if (length(missing_years)) {
+      paste("water years outside the complete period-of-record pool:",
+            paste(missing_years, collapse = ", "))
+    } else {
+      return(length(years))
+    }
+    warning("Basin ", basin, ", fold ", fold, ": skipping bootstrap comparison because ", reason,
+            ". Observed CV metrics will still be reported.", call. = FALSE, immediate. = TRUE)
+    0L
+  }, integer(1L))
+  supported <- lengths > 0L
+  # Keep the shared, typical fold length used for the existing comparison
+  # plot. Partial or discontinuous folds contribute no years to the estimate.
+  sample_size <- if (any(supported)) as.integer(round(mean(lengths[supported]))) else 0L
+  list(pool = pool, folds = folds[supported], sample_size = sample_size)
+}
+
 #' Precompute all water-year sufficient-statistic tables for stationary bootstrapping.
 prepare_bootstrap_stats <- function(sim_daily, sim_95th, wy_pool, inst_logic) {
   sd_df <- as.data.frame(sim_daily, stringsAsFactors = FALSE)
@@ -262,7 +318,6 @@ run_bootstrap_chunk <- function(bs_stats, sample_size, bs_iter = 1000L, wy_draws
   rbind_dfs(parts)
 }
 
-#' Compute cross-validation validation-period metrics across all 5 temporal groupings.
 # Validation reporting ---------------------------------------------------------
 
 # Evaluate each metric on the same finite pairs. Bias needs a nonzero observed
