@@ -3,6 +3,7 @@
 # New runs build metadata from the resolved controller options and model result.
 # The writer appends those fields to the readable run header. Replay reads one
 # run's settings file and uses its own timing, forcing selection, and timestep.
+# CV analysis compares this metadata before ranking runs within a basin.
 
 # Canonical order for forcing selections, regardless of the order entered.
 RUN_FORCING_TYPES <- c("map", "mat", "pet", "ptps")
@@ -203,6 +204,45 @@ read_run_settings <- function(path) {
   }, error = function(e) stop(path, ": ", conditionMessage(e), call. = FALSE))
   if (parsed$legacy_timing) warning(path, ": missing shift_sf; using TRUE for legacy timing", call. = FALSE)
   parsed$settings
+}
+
+# CV compatibility -------------------------------------------------------------
+
+# Compare parsed settings keyed by results directory. Preserve the order of
+# zone and reach identifiers because it describes the model's output layout.
+# Return a diagnostic for every unknown or differing field.
+cv_run_settings_issues <- function(settings_by_run) {
+  fields <- c("objective_function", "dt_hours", "shift_sf", "forcing_adj_effective",
+              RUN_COMPONENT_FLAGS, "uh_type", RUN_IDENTIFIER_FIELDS, "nwsrfsr_version")
+  settings_by_run <- lapply(settings_by_run, function(settings) {
+    # Old headers default to requested "all". Recover the effective set only
+    # when recorded flags establish which adjustments the model can apply.
+    flags <- c("localflow_logic", "snow17_logic", "ptps_logic", "area_elev_logic")
+    effective <- settings$forcing_adj_effective
+    if (anyNA(effective) && !anyNA(unlist(settings[flags]))) {
+      effective <- effective_forcing_adjustments(settings, settings$forcing_adj)
+    }
+    if (!anyNA(effective)) effective <- RUN_FORCING_TYPES[RUN_FORCING_TYPES %in% effective]
+    settings$forcing_adj_effective <- effective
+    settings
+  })
+
+  issues <- lapply(fields, function(key) {
+    values <- lapply(settings_by_run, `[[`, key)
+    unknown <- vapply(values, anyNA, logical(1L))
+    if (!any(unknown) && length(unique(values)) == 1L) return(NULL)
+
+    # Distinguish an explicitly empty identifier/adjustment list from a
+    # missing field. Show the saved values for all runs in the comparison.
+    display <- vapply(values, function(value) {
+      if (anyNA(value)) return("<unknown>")
+      if (!length(value)) return(if (key == "forcing_adj_effective") "none" else "[]")
+      paste(value, collapse = ",")
+    }, character(1L))
+    paste0(key, " (", if (any(unknown)) "unverified" else "conflict", "): ",
+           paste(paste0(names(values), "=", display), collapse = ", "))
+  })
+  unlist(issues, use.names = FALSE)
 }
 
 # Writing run settings ---------------------------------------------------------

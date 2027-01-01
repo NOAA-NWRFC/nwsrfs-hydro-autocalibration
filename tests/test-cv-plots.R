@@ -5,6 +5,14 @@ cat("\n=== test-cv-plots.R ===\n")
 
 source(file.path(R_DIR, "cv_metrics.R"))
 
+# Describe a simple six-hour local model for synthetic report fixtures.
+# Ranking tests need recorded compatibility metadata just like real runs.
+cv_test_settings <- function(objective = "kge_NULL", dt_hours = 6L) {
+  run <- list(dt_hours = dt_hours, localflow_logic = TRUE, uh_type = "gamma",
+              zone_names = "TESTB-1", uh_zone_names = "TESTB-1")
+  run_settings_from_run(run, objective, shift_sf = TRUE)
+}
+
 test_that("CV scores use simulation day 366 and six-hour step 1461 across fold boundaries", {
   dates <- as.Date("1978-04-15") + 0:399
   daily <- data.frame(year = as.integer(format(dates, "%Y")), month = as.integer(format(dates, "%m")),
@@ -198,7 +206,7 @@ test_that("cv-plots.R preserves runs on non-finite POR/CV scores with --cleanup 
   make_run_dir <- function(name, daily_cal, daily_val = NULL, inst_cal = full_inst, inst_val = NULL) {
     dpath <- file.path(b_dir, name)
     dir.create(dpath, recursive = TRUE, showWarnings = FALSE)
-    writeLines("Objective Function: lognse_kge", file.path(dpath, "run_settings.txt"))
+    write_run_settings(file.path(dpath, "run_settings.txt"), cv_test_settings("lognse_kge"))
     write_csv_df(daily_cal, file.path(dpath, "optimal_daily.csv"))
     write_csv_df(inst_cal, file.path(dpath, "optimal_6hr_inst.csv"))
     if (!is.null(daily_val)) write_csv_df(daily_val, file.path(dpath, "validation_daily.csv"))
@@ -282,7 +290,7 @@ test_that("CV cleanup ranks by combined NKGE, then calibration NKGE, then direct
   make_run <- function(name, cal_bias, val_bias = NULL) {
     path <- file.path(b_dir, name)
     dir.create(path)
-    writeLines("Objective Function: kge_NULL", file.path(path, "run_settings.txt"))
+    write_run_settings(file.path(path, "run_settings.txt"), cv_test_settings())
     cal <- if (is.null(val_bias)) daily else daily[daily$year < 2002L, ]
     cal$sim_flow_cfs <- cal$flow_cfs + cal_bias * ave(cal$flow_cfs, cal$year, cal$month)
     write_csv_df(cal, file.path(path, "optimal_daily.csv"))
@@ -293,7 +301,9 @@ test_that("CV cleanup ranks by combined NKGE, then calibration NKGE, then direct
       val <- daily[daily$year == 2002L, ]
       val$sim_flow_cfs <- val$flow_cfs + val_bias * ave(val$flow_cfs, val$month)
       write_csv_df(val, file.path(path, "validation_daily.csv"))
-      file.create(file.path(path, "validation_6hr_inst.csv"))
+      # The daily-only objective does not read this table, but postprocessing
+      # supplies its header even if the instantaneous split has no rows.
+      write_csv_df(inst[FALSE, ], file.path(path, "validation_6hr_inst.csv"))
     }
   }
 
@@ -314,4 +324,140 @@ test_that("CV cleanup ranks by combined NKGE, then calibration NKGE, then direct
   cleaned <- run_rscript(c(cmd, "--cleanup"))
   expect_identical(cleaned$status, 0L, paste(cleaned$output, collapse = "\n"))
   expect_identical(list.dirs(b_dir, FALSE, FALSE), c("results_cv_1_03", "results_por_01"))
+})
+
+test_that("CV compatibility checks every recorded field and resolves legacy defaults", {
+  baseline <- cv_test_settings()
+  different <- list(objective_function = "NSE_NULL", dt_hours = 3L, shift_sf = FALSE,
+                    forcing_adj_effective = "pet", uh_type = "ordinate",
+                    zone_names = "B-1", uh_zone_names = "B", upflow_names = "UP",
+                    nwsrfsr_version = "1.0.0")
+  for (flag in RUN_COMPONENT_FLAGS) different[[flag]] <- !baseline[[flag]]
+  path <- tempfile("cv_metadata_", fileext = ".txt")
+  on.exit(unlink(path), add = TRUE)
+  for (key in names(different)) {
+    changed <- baseline
+    changed[[key]] <- different[[key]]
+    write_run_settings(path, changed)
+    issues <- cv_run_settings_issues(list(results_por_01 = baseline,
+                                         results_cv_1_01 = read_run_settings(path)))
+    expect_true(any(startsWith(issues, paste0(key, " (conflict)"))), key)
+    expect_true(any(grepl("results_por_01=.*results_cv_1_01=", issues)), key)
+  }
+
+  # Identifier order is part of the layout. Requested forcing types are
+  # interchangeable when their effective sets agree.
+  other <- baseline
+  other$forcing_adj <- "ptps,map,pet,mat"
+  other$forcing_adj_effective <- rev(baseline$forcing_adj_effective)
+  expect_identical(length(cv_run_settings_issues(list(por = baseline, cv = other))), 0L)
+  other$zone_names <- baseline$zone_names <- c("TESTB-1", "TESTB-2")
+  other$zone_names <- rev(other$zone_names)
+  expect_true(any(grepl("^zone_names .*conflict", cv_run_settings_issues(list(por = baseline, cv = other)))))
+
+  # Omit the three replay options and the saved effective set. Known flags
+  # still establish how the legacy requested default applies to this model.
+  legacy <- baseline
+  legacy[c("dt_hours", "shift_sf", "forcing_adj", "forcing_adj_effective")] <- NULL
+  write_run_settings(path, legacy, header = "Input Directory: C:\\runs\\example")
+  parsed <- suppressWarnings(read_run_settings(path))
+  expect_identical(parsed$header$input_directory, "C:\\runs\\example")
+  expect_identical(length(cv_run_settings_issues(list(por = baseline, cv = parsed))), 0L)
+
+  legacy$nwsrfsr_version <- NULL
+  legacy$ptps_logic <- NULL
+  write_run_settings(path, legacy)
+  parsed <- suppressWarnings(read_run_settings(path))
+  issues <- cv_run_settings_issues(list(por = baseline, cv = parsed))
+  expect_true(any(grepl("nwsrfsr_version .*cv=<unknown>", issues)))
+  expect_true(any(grepl("ptps_logic .*cv=<unknown>", issues)))
+  expect_true(any(grepl("forcing_adj_effective .*cv=<unknown>", issues)))
+})
+
+test_that("CV metadata conflicts preserve all runs and separate three- and six-hour basins still plot", {
+  tmp <- tempfile("cv_compatibility_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  dates <- seq(as.Date("2000-01-01"), as.Date("2004-12-31"), by = "day")
+  daily <- data.frame(year = as.integer(format(dates, "%Y")),
+                      month = as.integer(format(dates, "%m")),
+                      day = as.integer(format(dates, "%d")))
+  daily$flow_cfs <- daily$day + daily$month
+  daily$sim_flow_cfs <- daily$flow_cfs * 1.1
+  withheld <- daily$year == 2003L
+  por <- "results_por_01"
+  cv <- "results_cv_1_01"
+  competitor <- "results_cv_1_02"
+  basins <- c("BADFOLD", "BADPOR", "BADSTEP", "UNKNOWN", "MALFORMED", "GOOD3", "GOOD6")
+  inventories <- list()
+
+  for (basin in basins) {
+    path <- file.path(tmp, basin)
+    dir.create(path)
+    hours <- if (basin == "GOOD3") 3L else 6L
+    steps <- seq.int(0L, 23L, by = hours)
+    inst <- daily[rep(seq_len(nrow(daily)), each = length(steps)), ]
+    inst$hour <- rep(steps, nrow(daily))
+    inst_withheld <- inst$year == 2003L
+    write_csv_df(inst, file.path(path, paste0("flow_instantaneous_", basin, ".csv")))
+    filenames <- run_output_filenames(hours)
+
+    for (run in c(por, cv, competitor)) {
+      dest <- file.path(path, run)
+      dir.create(dest)
+      is_cv <- run != por
+      settings <- cv_test_settings("kge_kge", hours)
+      if (basin == "BADFOLD" && run == competitor) settings$shift_sf <- FALSE
+      if (basin == "BADPOR" && run == por) settings$forcing_adj_effective <- "pet"
+      # A full set of six-hour exports with a three-hour header is stale.
+      if (basin == "BADSTEP" && run == competitor) settings$dt_hours <- 3L
+      if (basin == "UNKNOWN" && run == competitor) settings$nwsrfsr_version <- NULL
+      write_run_settings(file.path(dest, "run_settings.txt"), settings,
+                         header = paste("Seed:", match(run, c(por, cv, competitor))))
+      write_csv_df(daily[!withheld | !is_cv, ], file.path(dest, "optimal_daily.csv"))
+      write_csv_df(inst[!inst_withheld | !is_cv, ], file.path(dest, filenames[["optimal_inst"]]))
+      if (is_cv) {
+        write_csv_df(daily[withheld, ], file.path(dest, "validation_daily.csv"))
+        write_csv_df(inst[inst_withheld, ], file.path(dest, filenames[["validation_inst"]]))
+      }
+    }
+
+    if (basin == "MALFORMED") {
+      cat("dt_hours: 6\n", file = file.path(path, competitor, "run_settings.txt"), append = TRUE)
+    }
+    if (basin == "GOOD6") {
+      # A compatible competitor can use a different seed and equivalent
+      # forcing sets in a different order. An incomplete directory survives.
+      settings_path <- file.path(path, competitor, "run_settings.txt")
+      lines <- sub("^forcing_adj_effective:.*$", "forcing_adj_effective: pet,map,mat",
+                   readLines(settings_path))
+      writeLines(lines, settings_path)
+      dir.create(file.path(path, "results_por_02"))
+      writeLines("dt_hours: invalid", file.path(path, "results_por_02", "run_settings.txt"))
+    }
+    inventories[[basin]] <- list.files(path, recursive = TRUE)
+  }
+
+  result <- run_rscript(c(file.path(REPO_ROOT, "cv-plots.R"), "--dir", tmp,
+                          "--basins", basins, "--cleanup", "--num_cores", "1",
+                          "--n_boot", "10", "--seed", "27"))
+  expect_identical(result$status, 0L, paste(result$output, collapse = "\n"))
+  for (basin in head(basins, 5L)) {
+    expect_true(any(grepl(paste("Skipping basin", basin), result$output, fixed = TRUE)), basin)
+    expect_identical(list.files(file.path(tmp, basin), recursive = TRUE), inventories[[basin]])
+    expect_false(file.exists(file.path(tmp, "cv_plots", paste0(basin, "_CV_Plot.png"))))
+  }
+  expect_true(any(grepl("shift_sf .*results_cv_1_01=TRUE, results_cv_1_02=FALSE", result$output)))
+  expect_true(any(grepl("forcing_adj_effective .*results_por_01=pet", result$output)))
+  expect_true(any(grepl("results_cv_1_02: saved dt_hours=3.*6hr_inst.csv", result$output)))
+  expect_true(any(grepl("nwsrfsr_version .*results_cv_1_02=<unknown>", result$output)))
+  expect_true(any(grepl("MALFORMED.*results_cv_1_02.*Duplicate setting: dt_hours", result$output)))
+  expect_true(any(grepl("Not using results_por_02", result$output, fixed = TRUE)))
+  for (basin in c("GOOD3", "GOOD6")) {
+    expect_true(file.size(file.path(tmp, "cv_plots", paste0(basin, "_CV_Plot.png"))) > 5000)
+    expect_false(dir.exists(file.path(tmp, basin, competitor)))
+    expect_true(dir.exists(file.path(tmp, basin, por)))
+    expect_true(dir.exists(file.path(tmp, basin, cv)))
+  }
+  expect_true(dir.exists(file.path(tmp, "GOOD6", "results_por_02")))
 })
