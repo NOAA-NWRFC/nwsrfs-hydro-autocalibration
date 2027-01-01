@@ -234,3 +234,37 @@ derive_scoring_masks <- function(grid, dt_hours, daily_dates, components,
   }
   list(first_eligible_step = match(TRUE, inst_eligible), instantaneous = inst, daily = daily)
 }
+
+# Recover the full grid from POR output or the two instantaneous CV exports.
+# Return eligible timestamp and date keys for filtering diagnostic tables.
+recover_cv_scoring_grid <- function(optimal, dt_hours, components, validation = NULL) {
+  columns <- c("year", "month", "day", "hour")
+  has_timestamps <- function(table) all(columns %in% names(table))
+  if (!has_timestamps(optimal) || (!is.null(validation) && !has_timestamps(validation))) {
+    stop("Expected year, month, day and hour in instantaneous exports", call. = FALSE)
+  }
+  grid <- optimal[columns]
+  if (!is.null(validation)) grid <- rbind(grid, validation[columns])
+  whole_numbers <- vapply(grid, function(x) {
+    is.numeric(x) && all(is.finite(x)) && all(x == trunc(x))
+  }, logical(1L))
+  if (!nrow(grid) || !all(whole_numbers) || any(!grid$hour %in% 0:23)) {
+    stop("Expected nonempty instantaneous timestamps with valid whole hours", call. = FALSE)
+  }
+
+  # Keep every timestamp, including rows with missing observations. Sorting
+  # reunites the periods, but duplicates must surface as overlaps.
+  keys <- make_date_key(grid, columns)
+  if (anyDuplicated(keys)) stop("Duplicate or overlapping instantaneous timestamps", call. = FALSE)
+  ordered <- order(keys)
+  grid <- grid[ordered, , drop = FALSE]
+
+  # Ask the same public aggregator used by postprocessing for the complete
+  # daily windows. Constant flows isolate the calendar from flow coverage.
+  # The aggregator checks regular spacing, and the shared masks verify that
+  # this spacing matches the saved timestep and apply SAC/CU warmup.
+  daily <- nwsrfsr::sim_to_daily(numeric(nrow(grid)), obs = FALSE, ts = grid, spinup_years = 0L)
+  masks <- derive_scoring_masks(grid, dt_hours, daily$date, components)
+  list(inst = keys[ordered][masks$instantaneous$eligible],
+       daily = make_date_key(daily)[masks$daily$eligible])
+}

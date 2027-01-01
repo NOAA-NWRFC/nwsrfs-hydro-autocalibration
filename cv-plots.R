@@ -26,6 +26,7 @@
 R_DIR <- file.path(.script_dir, "R")
 
 source(file.path(R_DIR, "cli.R"))
+source(file.path(R_DIR, "inputs.R"))
 source(file.path(R_DIR, "run_settings.R"))
 source(file.path(R_DIR, "cluster.R"))
 source(file.path(R_DIR, "metrics.R"))
@@ -182,9 +183,26 @@ process_basin_cv <- function(basin, basin_seed) {
   }
   # An objective ending in _NULL has its instantaneous component disabled.
   logic_inst <- !grepl("_NULL$", runs[[por_results_dir[1L]]]$settings$objective_function)
-  # The POR file retains the full simulation timeline, including steps with
-  # missing observed flow. Use it here as the existing warmup reference.
-  grid <- cv_scoring_grid(read_inst(por_results_dir[1L], "optimal_inst"))
+
+  # Recover each run's full timeline before ranking any of them. A bad grid
+  # in a competitor would make selection and cleanup unsafe for this basin.
+  grids <- setNames(lapply(names(runs), function(run_dir) {
+    tryCatch({
+      settings <- runs[[run_dir]]$settings
+      optimal <- read_inst(run_dir, "optimal_inst")
+      validation <- if (run_dir %in% cv_results_dir) read_inst(run_dir, "validation_inst")
+      recover_cv_scoring_grid(optimal, settings$dt_hours, settings, validation)
+    }, error = identity)
+  }), names(runs))
+  invalid <- vapply(grids, inherits, logical(1L), "error")
+  if (any(invalid)) {
+    invalid_grids <- grids[invalid]
+    details <- paste0(names(invalid_grids), ": ", vapply(invalid_grids, conditionMessage, character(1L)))
+    warning("Skipping basin ", basin, " because of invalid instantaneous grids. ",
+            "Preserving all results directories.\n  ", paste(details, collapse = "\n  "),
+            call. = FALSE, immediate. = TRUE)
+    return(invisible(NULL))
+  }
 
   # Rank CV and period-of-record runs
 
@@ -205,17 +223,17 @@ process_basin_cv <- function(basin, basin_seed) {
       valid$period <- rep("valid", nrow(valid))
       valid$run <- rep(fold_run, nrow(valid))
       valid$fold <- rep(fold, nrow(valid))
-      cv_results_runs_list[[fold_run]] <- rbind(calib, valid)
+      # Both periods use the cutoff from this run's reconstructed timeline.
+      cv_results_runs_list[[fold_run]] <- cv_after_warmup(rbind(calib, valid), grids[[fold_run]])
     }
   }
-  # Use the POR warmup reference for both CV periods so withholding a fold
-  # does not restart spin-up.
-  cv_results_runs <- cv_after_warmup(rbind_dfs(cv_results_runs_list), grid)
+  cv_results_runs <- rbind_dfs(cv_results_runs_list)
 
   # Rank competitors within each fold by the sum of calibration and validation
   # monthly NKGE scores. With multiple competitors, the validation period
   # contributes to selecting the run whose validation metrics are reported.
   cv_results_best <- character(length(unique_cv))
+  cv_losing_runs <- vector("list", length(unique_cv))
   for (k in seq_along(unique_cv)) {
     f <- unique_cv[k]
     f_runs <- grep(paste0("_cv_", f, "_"), cv_results_dir, fixed = TRUE, value = TRUE)
@@ -234,6 +252,7 @@ process_basin_cv <- function(basin, basin_seed) {
     # For equal totals prefer higher calibration NKGE, then the first listed run.
     tied <- finite_idx[totals[finite_idx] == max(totals[finite_idx])]
     cv_results_best[k] <- f_runs[tied[which.max(scores["calibration", tied])]]
+    cv_losing_runs[[k]] <- setdiff(f_runs[finite_idx], cv_results_best[k])
   }
   cv_results_runs_best <- cv_results_runs[cv_results_runs$run %in% cv_results_best, , drop = FALSE]
   rownames(cv_results_runs_best) <- NULL
@@ -243,9 +262,9 @@ process_basin_cv <- function(basin, basin_seed) {
     if ("imputed" %in% names(calib)) calib$imputed <- NULL
     calib$period <- rep("calb", nrow(calib))
     calib$run <- rep(por_run, nrow(calib))
-    calib
+    cv_after_warmup(calib, grids[[por_run]])
   })
-  por_results_runs <- cv_after_warmup(rbind_dfs(por_results_runs_list), grid)
+  por_results_runs <- rbind_dfs(por_results_runs_list)
 
   # POR has no withheld period. Select the highest finite monthly NKGE sum on
   # its eligible daily record to serve as the bootstrap reference.
@@ -271,15 +290,16 @@ process_basin_cv <- function(basin, basin_seed) {
 
   # Select high flows and calculate validation metrics
 
-  # Use the basin's eligible observed flows to define one 95th-percentile
-  # threshold. Apply it to observed flows in both the CV and POR reports so
-  # the comparison evaluates high flows on a common basis.
+  # Estimate one observed 95th-percentile threshold on the eligible POR
+  # winner's timeline. Clean the raw observations before their keys are
+  # matched, so duplicates and negative flows cannot bias that threshold.
   peak_file <- file.path(
     basin_dir,
     paste0(if (logic_inst) "flow_instantaneous_" else "flow_daily_", basin, ".csv")
   )
-  peak_df <- read_csv_df(peak_file)
-  peak_th <- cv_high_flow_threshold(peak_df, grid, instantaneous = logic_inst)
+  peak_df <- clean_observed_outlet(read_csv_df(peak_file), basin, peak_file)
+  por_grid <- grids[[por_results_best]]
+  peak_th <- cv_high_flow_threshold(peak_df, por_grid, instantaneous = logic_inst)
 
   if (logic_inst) {
     # Load the selected runs' instantaneous flows only when the objective
@@ -289,7 +309,7 @@ process_basin_cv <- function(basin, basin_seed) {
       fold <- unique_cv[k]
       fold_run <- cv_results_best[k]
       subdaily_valid <- read_inst(fold_run, "validation_inst")
-      subdaily_valid <- cv_after_warmup(subdaily_valid, grid, instantaneous = TRUE)
+      subdaily_valid <- cv_after_warmup(subdaily_valid, grids[[fold_run]], instantaneous = TRUE)
       keep <- which(subdaily_valid$flow_cfs >= peak_th)
       subdaily_valid <- subdaily_valid[keep, , drop = FALSE]
       n_sub <- nrow(subdaily_valid)
@@ -301,7 +321,7 @@ process_basin_cv <- function(basin, basin_seed) {
     cv_results_runs_best_95th <- rbind_dfs(cv_95_list)
 
     por_results_runs_best_95th <- read_inst(por_results_best, "optimal_inst")
-    por_results_runs_best_95th <- cv_after_warmup(por_results_runs_best_95th, grid, instantaneous = TRUE)
+    por_results_runs_best_95th <- cv_after_warmup(por_results_runs_best_95th, por_grid, instantaneous = TRUE)
     por_results_runs_best_95th$wyear <- ifelse(
       por_results_runs_best_95th$month >= 10L,
       por_results_runs_best_95th$year + 1L,
@@ -429,13 +449,13 @@ process_basin_cv <- function(basin, basin_seed) {
   )
   cat("\t", out_png, " saved\n", sep = "")
   # Cleanup is only reached after successful comparison and plotting. Its
-  # scope is the compatible, complete runs that entered ranking, with one
-  # winner kept per CV fold and one for the period of record.
+  # scope is the compatible losing runs that had finite scores. A run with
+  # no finite score was ineligible for selection and is kept for inspection.
   if (delete_dir) {
-    for (d_dir in setdiff(cv_results_dir, cv_results_best)) {
+    for (d_dir in unlist(cv_losing_runs, use.names = FALSE)) {
       unlink(file.path(basin_dir, d_dir), recursive = TRUE, force = TRUE)
     }
-    for (d_dir in setdiff(por_results_dir, por_results_best)) {
+    for (d_dir in setdiff(por_run_names[por_finite_idx], por_results_best)) {
       unlink(file.path(basin_dir, d_dir), recursive = TRUE, force = TRUE)
     }
   }
