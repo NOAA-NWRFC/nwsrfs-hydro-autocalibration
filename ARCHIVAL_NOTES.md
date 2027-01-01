@@ -107,7 +107,7 @@ In the earlier plotting refactor, all 7 figures in [R/plots.R](R/plots.R) (`objf
 
 ## 6. Workflow with the pinned nwsrfsr 1.1.1
 
-The [lockfile](renv.lock) targets R 4.6.2, `renv` 1.2.4, and `nwsrfsr` 1.1.1 at source revision `5f65bc791f1fff420b1ab4cc19fa1dceb694c64e`. Use the [restore instructions](README.md#installation) and [smoke workflow](README.md#example-workflow) to reproduce the archival setup. General CRAN installs may select a different model release.
+The [lockfile](renv.lock) targets R 4.6.2, `renv` 1.2.4, and `nwsrfsr` 1.1.1 from the `v1.1.1` GitHub release tarball (commit `5f65bc791f1fff420b1ab4cc19fa1dceb694c64e`). Use the [restore instructions](README.md#installation) and [smoke workflow](README.md#example-workflow) to reproduce the archival setup. General CRAN installs may select a different model release.
 
 The eight-configuration regression run on macOS used local R 4.6.1 with the pinned package source. The opt-in suite passed 113 checks, covering all eight example configurations and 31 CV fold grids, candidate updates against fresh runs, saved-winner replay, and FORK and PSOCK agreement on selected basins. The README smoke commands were also exercised with the pinned package on macOS. They covered six-hour FSSO3 POR and four CV folds, three-hour DSBT2 with legacy flow timing and forcing adjustments off, and routing-only SNAI1 with a timestamp-only fold. This verification used short DDS runs. The CI configuration includes Linux, macOS, and Windows with the lockfile R version.
 

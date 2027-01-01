@@ -145,7 +145,8 @@ benchmark <- function() {
   cat("R:", R.version.string, "\nPlatform:", R.version$platform, "\n")
   cat("OS:", Sys.info()[["sysname"]], Sys.info()[["release"]],
       "logical CPUs:", parallel::detectCores(), "\n")
-  cat("nwsrfsr:", description$Version, "source revision:", description$RemoteSha, "\n")
+  source_ref <- if (!is.null(description$RemoteSha)) description$RemoteSha else description$RemoteUrl
+  cat("nwsrfsr:", description$Version, "source:", source_ref, "\n")
   cat("POR:", objective, "forcing_adj:", forcing, "shift_sf:", shift_sf,
       "return_inst: TRUE; baseline: midpoint; candidates: 40%,60%\n")
   cat("Initialization and controller repeats:", repeats, "candidate repeats per measurement:",

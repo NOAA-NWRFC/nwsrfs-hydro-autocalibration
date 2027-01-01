@@ -93,7 +93,7 @@ test_that("postprocess.R replays mixed timesteps, timing and forcing settings in
   }
   expect_false(dir.exists(file.path(fsso, por, "plots_valid")))
 
-  fsso_fold <- read_csv_df(file.path(fsso, "forcing_validation_cv_1_FSSO3-1.csv"))
+  fsso_fold <- read_csv_df(file.path(fsso, "validation_cv_1.csv"))
   fsso_por <- expect_postprocessed_outlet(fsso, por, FALSE, TRUE)
   fsso_cv <- expect_postprocessed_outlet(fsso, cv, TRUE, "pet", fsso_fold)
   for (i in 1:2) {
@@ -111,7 +111,7 @@ test_that("postprocess.R replays mixed timesteps, timing and forcing settings in
                  run$uh[["FSSO3-1"]])
   }
 
-  dsbt_fold <- read_csv_df(file.path(dsbt, "forcing_validation_cv_1_DSBT2-1.csv"))
+  dsbt_fold <- read_csv_df(file.path(dsbt, "validation_cv_1.csv"))
   dsbt_por <- expect_postprocessed_outlet(dsbt, por, FALSE, FALSE)
   dsbt_cv <- expect_postprocessed_outlet(dsbt, cv, TRUE, FALSE, dsbt_fold)
   for (i in 3:4) {
@@ -221,7 +221,7 @@ test_that("postprocess.R preserves the winning outlet and splits both recognized
   expect_report_inventory(output, c(reports, file.path("plots", pdfs), file.path("plots_valid", pdfs)),
                           before)
 
-  fold <- read_csv_df(file.path(basin, "forcing_validation_cv_1_SFLN2-1.csv"))
+  fold <- read_csv_df(file.path(basin, "validation_cv_1.csv"))
   run <- expect_postprocessed_outlet(basin, run_dir, TRUE, TRUE, fold)
   expect_true(run$consuse_logic && run$chanloss_logic)
 
@@ -266,7 +266,7 @@ test_that("postprocess.R skips plots when a fold has no eligible daily pairs", {
 
   # Leave actual observations in the warmup only. The CSV must retain those
   # pairs while the performance plots require finite post-warmup pairs.
-  fold <- read_csv_df(file.path(basin, "forcing_validation_cv_1_FSSO3-1.csv"))
+  fold <- read_csv_df(file.path(basin, "validation_cv_1.csv"))
   obs_path <- file.path(basin, "flow_daily_FSSO3.csv")
   obs <- read_csv_df(obs_path)
   keys <- make_date_key(obs)

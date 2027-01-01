@@ -35,15 +35,11 @@
         "R (>= 4.1.0)"
       ],
       "Config/roxygen2/version": "8.1.1",
-      "Repository": "https://noaa-nwrfc.r-universe.dev",
       "NeedsCompilation": "yes",
       "Author": "Cameron Bracken [aut, cre] (ORCID: <https://orcid.org/0000-0003-1917-402X>), Geoffrey Walters [aut] (ORCID: <https://orcid.org/0009-0009-3804-8898>), Eric Anderson [ctb] (Original SNOW-17 and SAC-SMA Fortran code (NOAA/HRL)), George F. Smith [ctb] (Original LAG-K Fortran code (NOAA/HRL)), Janice M. Lewis [ctb] (Interpolation and LAG-K Fortran code (NOAA/HRL)), John E. Pask [ctb] (Original sorting routines (LLNL); see inst/COPYRIGHTS), Ondrej Certik [ctb] (MIT-licensed fortran-utils sorting and types modules; see inst/COPYRIGHTS), John Burkardt [ctb] (MIT-licensed implementation of Brent's zero finder; see inst/COPYRIGHTS), National Oceanic and Atmospheric Administration [cph] (International-rights holder for U.S. Government-authored components, including legacy NWSRFS Fortran and contributions by NOAA employees (C. Bracken through 2022-06-30, G. Walters); see inst/COPYRIGHTS), Battelle Memorial Institute [cph] (Copyright holder for PNNL-authored contributions by C. Bracken from 2022-07-01 onward; see inst/COPYRIGHTS)",
       "Maintainer": "Cameron Bracken <cameron.bracken@pnnl.gov>",
       "RemoteType": "url",
-      "RemoteUrl": "https://r2.ropensci.org/7b7375fd35f0d8c8c8bc0c87d17f7ad5576ee86dd4255c4cf89692e49ef3eb3f",
-      "RemoteRef": "HEAD",
-      "RemoteSha": "5f65bc791f1fff420b1ab4cc19fa1dceb694c64e",
-      "RemoteSubdir": "nwsrfsr"
+      "RemoteUrl": "https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/releases/download/v1.1.1/nwsrfsr_1.1.1.tar.gz"
     },
     "renv": {
       "Package": "renv",

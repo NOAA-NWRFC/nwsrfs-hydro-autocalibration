@@ -18,7 +18,7 @@ This repository contains the Northwest River Forecast Center (NWRFC) autocalibra
 
 ## Installation
 
-Use R 4.6.2, the version recorded in [renv.lock](renv.lock). The workflow uses `nwsrfsr` 1.1.1 from the exact source revision recorded there (`5f65bc791f1fff420b1ab4cc19fa1dceb694c64e`) and `renv` 1.2.4. Have the R build tools for your platform available, including a Fortran compiler, if the pinned package must be built from source.
+Use R 4.6.2, the version recorded in [renv.lock](renv.lock). The workflow uses `nwsrfsr` 1.1.1 from the `v1.1.1` GitHub release tarball (built from commit `5f65bc791f1fff420b1ab4cc19fa1dceb694c64e`) and `renv` 1.2.4. Have the R build tools for your platform available, including a Fortran compiler, if the pinned package must be built from source.
 
 ```bash
 git clone https://github.com/NOAA-NWRFC/nwsrfs-hydro-autocalibration.git
@@ -27,7 +27,7 @@ Rscript -e "renv::restore()"
 Rscript -e 'stopifnot(packageVersion("nwsrfsr") == "1.1.1"); renv::status()'
 ```
 
-The project startup file bootstraps `renv` if needed. Restore uses the frozen Posit Package Manager snapshot for repository packages and downloads the pinned `nwsrfsr` 1.1.1 source bundle from NOAA R-universe using the checksum-addressed URL in the lockfile. Run the examples with project startup enabled so they use the restored library.
+The project startup file bootstraps `renv` if needed. Restore uses the frozen Posit Package Manager snapshot for repository packages and downloads the pinned `nwsrfsr` 1.1.1 source tarball from the [v1.1.1 GitHub release](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/releases/tag/v1.1.1). Run the examples with project startup enabled so they use the restored library.
 
 For the published 2026 JAWRA workflow, use the `paper-submission` tag. Changes to warmup scoring, CONSUSE aggregation, and model inputs can change calibrated parameters in the archival workflow. Earlier version comparisons and their scope are recorded in [ARCHIVAL_NOTES.md](ARCHIVAL_NOTES.md).
 
