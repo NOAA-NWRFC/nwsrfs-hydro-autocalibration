@@ -156,7 +156,7 @@ build_parameter_map <- function(defaults, limits, zone1_name = NULL) {
 
   list(midpoint = defaults, limits = limits, free_rows = free_rows,
        inherited_rows = inherited_rows, source_rows = source_rows,
-       update_rows = c(free_rows, inherited_rows))  # Keep DDS order ahead of the dependent rows.
+       update_rows = c(free_rows, inherited_rows[source_rows %in% free_rows]))  # Only send free parameters and their dependent CU rows.
 }
 
 parameter_candidate_values <- function(mapping, candidate) {
@@ -183,7 +183,7 @@ parameter_table <- function(mapping, candidate = NULL) {
   table
 }
 
-# Free parameters come first in DDS order, followed by all inherited CU rows.
+# Free parameters come first in DDS order, followed by inherited CU rows whose zone 1 source is free.
 parameter_updates <- function(mapping, candidate) {
   rows <- mapping$update_rows
   values <- parameter_candidate_values(mapping, candidate)

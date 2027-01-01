@@ -69,42 +69,6 @@ clean_observed_outlet <- function(observations, basin, path) {
   observations[kept, , drop = FALSE]
 }
 
-read_basin_series <- function(basin_dir, zones) {
-  forcing <- lapply(zones, function(z) {
-    read_csv_df(file.path(basin_dir, paste0("forcing_por_", z, ".csv")))
-  })
-  names(forcing) <- zones
-
-  paths <- sort(list.files(basin_dir, pattern = "^upflow_.*\\.csv$", full.names = TRUE))
-  upflow <- NULL
-  if (length(paths)) {
-    upflow <- lapply(paths, read_csv_df)
-    names(upflow) <- sub("^upflow_(.*)\\.csv$", "\\1", basename(paths))
-  }
-
-  # The routing-only model needs timestamps for CHANLOSS and flow aggregation.
-  # Use the first upstream reach instead of requiring a dummy forcing file.
-  time_cols <- c("year", "month", "day", "hour")
-  if (!length(zones)) {
-    if (is.null(upflow)) stop("No upstream flow files for routing reach in ", basin_dir, call. = FALSE)
-    forcing <- list(upflow[[1L]][time_cols])
-  }
-  grid <- forcing[[1L]][time_cols]
-
-  # The current low-level LAG-K call uses row positions. Keep the inputs
-  # intact and guard against mismatched rows until nwsrfs_run handles this.
-  for (reach in names(upflow)) {
-    uf <- upflow[[reach]]
-    if (!identical(make_date_key(uf, time_cols), make_date_key(grid, time_cols))) {
-      stop("Upstream timestamps do not match the simulation grid for ", reach, call. = FALSE)
-    }
-    if (!is.numeric(uf$flow_cfs) || any(!is.finite(uf$flow_cfs))) {
-      stop("Missing or invalid upstream flow_cfs for ", reach, call. = FALSE)
-    }
-  }
-  list(forcing = forcing, upflow = upflow, grid = grid)
-}
-
 # A fold with multiple definitions must withhold the same observations in
 # every zone. Only the timestamp columns participate, regardless of format.
 read_cv_fold <- function(basin_dir, fold, grid) {

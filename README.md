@@ -79,7 +79,7 @@ Rscript postprocess.R --dir "$work" --basins SNAI1 --run results_cv_1_01
 
 FSSO3 produces `$work/cv_plots/FSSO3_CV_Plot.png`. DSBT2's `results_por_01` contains `optimal_3hr_inst.csv` and `uh_3hr_DSBT2-1.csv`. SNAI1's `results_cv_1_01` contains `validation_6hr_inst.csv` and `lagk_tables.csv`.
 
-The small iteration and bootstrap counts exercise the workflow. FSSO3 folds 1 and 4 are shown as CV only because their eligible validation coverage includes partial water years. For a calibration, omit `--iterations` and use the full bootstrap draw count by omitting `--n_boot`. Use the folds supplied for your basin. DSBT2 supplies three folds and the other examples supply four each.
+The small iteration and bootstrap counts exercise the workflow. Small partial water years strictly at the start or end of the eligible period-of-record grid (such as the 1-day leap-year warmup boundary on fold 1 or 1–2 missing trailing days on fold 4) are tolerated so all four FSSO3 folds participate in the bootstrap comparison. For a calibration, omit `--iterations` and use the full bootstrap draw count by omitting `--n_boot`. Use the folds supplied for your basin. DSBT2 supplies three folds and the other examples supply four each.
 
 ## Repository Layout
 
@@ -91,7 +91,7 @@ postprocess.R           # 2. simulate, export tables, and plot optimal runs
 cv-plots.R              # 3. compare CV folds against POR stationary bootstrap
 ARCHIVAL_NOTES.md       # record of archival refactoring, benchmarks, and validation
 R/
-  ├── cli.R             # base-R CLI parser, path helpers, core resolver, NA fills
+  ├── cli.R             # base-R CLI parser, CSV/date utilities, core resolver, atomic publish
   ├── cluster.R         # worker cluster setup (FORK on Unix, sequential PSOCK on Windows)
   ├── cv_metrics.R      # CV summaries and sufficient-statistics water-year resampling
   ├── inputs.R          # shared basin time series and validation fold reader
@@ -213,7 +213,7 @@ Flow, states, and component tables go in the run directory. Daily outlet filenam
 | Validation local states | `validation_states_<dt>hr.csv` | `validation_states_3hr.csv` |
 | Unit hydrograph | `uh_<dt>hr_<UH identifier>.csv` | `uh_3hr_DSBT2-1.csv` |
 
-Reports follow the active model components. A shared UH gets one file for its identifier. The UH timestep is in set by  the model timestep (e.g. one-hour run gets `uh_1hr_*.csv`). Rain-only runs omit snow columns and ADC files. Routed flows, routing states, and `lagk_tables.csv` require upstream routing. CONSUSE states are written only when CONSUSE is active. Routing-only runs have outlet and routing reports. Standalone cold states are no longer exported. Diagnostic PDFs go into `plots/` and, for CV, `plots_valid/` when the observations support them.
+Reports follow the active model components. A shared UH gets one file for its identifier. The UH timestep is set by the model timestep (e.g. one-hour run gets `uh_1hr_*.csv`). Rain-only runs omit snow columns and ADC files. Routed flows, routing states, and `lagk_tables.csv` require upstream routing. CONSUSE states are written only when CONSUSE is active. Routing-only runs have outlet and routing reports. Standalone cold states are no longer exported. Diagnostic PDFs go into `plots/` and, for CV, `plots_valid/` when the observations support them.
 
 ### 3. `cv-plots.R`
 
@@ -223,7 +223,7 @@ Run `Rscript cv-plots.R --help` for the argument list. After postprocessing, com
 - For each fold, sum monthly normalized Kling–Gupta efficiency (NKGE) on eligible daily flows separately for calibration and validation. Select the highest finite combined sum. Exact ties go to higher calibration NKGE, then to the first directory in listing order. POR ranking uses the monthly NKGE sum on its eligible daily record.
 - DDS fits using calibration observations alone. With multiple runs in a fold, the combined ranking uses validation performance to choose the winner, so reported validation scores can be optimistic. This selection effect does not arise with a single run per fold.
 - Missing validation observations affect metrics individually. Available metrics are reported, and unavailable ones are `NA` with a warning that identifies the basin, fold, metric, usable count, and reason. Daily metrics can still be available when instantaneous high-flow metrics are unavailable.
-- The resampling envelope, labeled “Stationary Bootstrapping” in the figure, uses complete October–September water years from POR. Each draw samples distinct years without replacement using the rounded mean length of the supported folds. Folds with partial or discontinuous eligible coverage are shown as CV only. If no folds support resampling, the plot still reports CV metrics. `--n_boot` controls the total draws across all workers and defaults to 8,000.
+- The resampling envelope, labeled “Stationary Bootstrapping” in the figure, uses complete October–September water years from POR. Each draw samples distinct years without replacement using the rounded mean length of the supported folds. Small partial water years strictly at the eligible POR start or end boundaries (up to 7 days) are tolerated; folds with internal gaps, no complete water years, or non-boundary partial water years are shown as CV only. If no folds support resampling, the plot still reports CV metrics. `--n_boot` controls the total draws across all workers and defaults to 8,000.
 - `--cleanup` deletes complete, compatible runs that lost on finite scores only after a successful bootstrap comparison and plot. Incomplete or unrankable runs and all runs in a CV-only analysis are preserved.
 
 ## Additional Info

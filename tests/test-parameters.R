@@ -120,11 +120,13 @@ test_that("SFLN2 inherits zone 1 values and exports independent CU parameters", 
   expect_identical(names(updates), c("p_name", "value"))
   expect_identical(anyDuplicated(updates$p_name), 0L)
   expect_identical(head(updates$p_name, nrow(limits)), limits$name)
-  expect_identical(updates$p_name[-seq_len(nrow(limits))], winner$p_name[map$inherited_rows])
+  free_inherited <- map$inherited_rows[map$source_rows %in% map$free_rows]
+  expect_identical(updates$p_name[-seq_len(nrow(limits))], winner$p_name[free_inherited])
   expect_identical(updates$value, winner$value[match(updates$p_name, winner$p_name)])
   expect_identical(unname(updates$value[match(c(source, target), updates$p_name)]),
                    rep(unname(candidate[source]), 2L))
-  expect_identical(updates$value[match("peadj_SFLN2-CU", updates$p_name)], 1.1)
+  expect_false("peadj_SFLN2-CU" %in% updates$p_name)
+  expect_identical(winner$value[match("peadj_SFLN2-CU", winner$p_name)], 1.1)
   expect_identical(updates$value[match(cu_free, updates$p_name)], unname(candidate[cu_free]))
   expect_false(any(c(cu_fixed, "n_clmods_SFLN2") %in% updates$p_name))
 
@@ -158,9 +160,11 @@ test_that("Parameter mapping fills missing inherited rows for each CU zone", {
   limits <- data.frame(name = "uztwm_Z-1", zone = "Z-1", lower = 10, upper = 20)
   map <- build_parameter_map(defaults, limits)
   updates <- parameter_updates(map, 17)
-  expect_identical(updates$p_name,
-                   c("uztwm_Z-1", "uztwm_Z-1-CU", "peadj_Z-1-CU", "uztwm_Z-2-CU", "peadj_Z-2-CU"))
-  expect_identical(updates$value, c(17, 17, 1.1, 17, 1.1))
+  expect_identical(updates$p_name, c("uztwm_Z-1", "uztwm_Z-1-CU", "uztwm_Z-2-CU"))
+  expect_identical(updates$value, c(17, 17, 17))
+  winner <- parameter_table(map, 17)
+  expect_identical(winner$value[match(c("peadj_Z-1-CU", "peadj_Z-2-CU"), winner$p_name)],
+                   c(1.1, 1.1))
   expect_error(build_parameter_map(defaults, limits, zone1_name = "Z-1-CU"),
                "Invalid zone 1 source.*Z-1-CU")
   bad <- rbind(defaults, data.frame(name = "unknown", type = "sac", zone = "Z-2-CU", value = 1))

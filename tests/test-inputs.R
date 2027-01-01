@@ -224,7 +224,7 @@ test_that("SNAI1 fold masks keep the upstream cutoff when the fold is renumbered
   dir.create(tmp)
   on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
   basin <- copy_basin_inputs(REPO_ROOT, "routing_reach", "SNAI1", tmp)
-  grid <- read_basin_series(basin, character())$grid
+  grid <- read_csv_df(file.path(basin, "upflow_SHYI1.csv"))[c("year", "month", "day", "hour")]
   dates <- test_complete_dates(grid)
   components <- list(localflow_logic = FALSE, upflow_logic = TRUE)
   fold <- read_cv_fold(basin, 1L, grid)

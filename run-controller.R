@@ -129,7 +129,11 @@ settings_message <- paste0(
   if (cv) paste0("CV fold: ", fold, "\n") else "Period of Record Run: TRUE\n"
 )
 message("")
-message(settings_message)
+message(
+  settings_message,
+  "Shift SF: ", shift_sf, "\n",
+  "Forcing Adjustments: ", forcing_adj, "\n"
+)
 
 # Results directory selection --------------------------------------------------
 

@@ -1,11 +1,11 @@
-# Lightweight base-R CLI parser, path helpers, and vector utilities.
+# Lightweight base-R CLI parser, CSV/date utilities, and publication helpers.
 #
 # Written by Cameron Bracken and Geoffrey Walters (2025-2026)
 # Please see the LICENSE file for license information
 #
-# Replaces argparser (GPL >= 3), box, crayon, stringr, and vctrs::vec_fill_missing
-# with pure base R so the repository has zero GPL dependencies and scripts can run
-# from any working directory on Linux, macOS, and Windows.
+# Replaces argparser (GPL >= 3), box, crayon, and stringr with pure base R so
+# the repository has zero GPL dependencies and scripts can run from any working
+# directory on Linux, macOS, and Windows.
 
 #' Source R/obj_fun.R into an isolated environment that can see R/metrics.R.
 #'
@@ -228,37 +228,6 @@ resolve_num_cores <- function(n_cores, max_default = Inf, avail_cores = NULL) {
   as.integer(min(as.integer(parsed), max_allowed))
 }
 
-#' Last-observation-carried-forward (downward fill) with optional max_fill cap.
-#'
-#' Matches `vctrs::vec_fill_missing(x, direction = "down", max_fill = max_fill)`:
-#' fills up to `max_fill` consecutive NAs immediately following a non-NA value,
-#' leaving leading NAs and NAs beyond `max_fill` as NA.
-fill_na_locf <- function(x, max_fill = Inf) {
-  n <- length(x)
-  if (n == 0L || !anyNA(x)) return(x)
-  not_na <- !is.na(x)
-  if (!any(not_na)) return(x)
-
-  grp <- cumsum(not_na)
-  valid <- grp > 0L
-  obs_pos <- which(not_na)
-  last_pos <- obs_pos[grp[valid]]
-  dist <- which(valid) - last_pos
-  fill_idx <- which(valid)[dist > 0L & dist <= max_fill]
-  if (length(fill_idx) > 0L) {
-    x[fill_idx] <- x[obs_pos[grp[fill_idx]]]
-  }
-  x
-}
-
-#' Next-observation-carried-backward (upward fill) with optional max_fill cap.
-#'
-#' Matches `tidyr::fill(..., .direction = "up")` / `vctrs::vec_fill_missing(..., "up")`.
-fill_na_nocb <- function(x, max_fill = Inf) {
-  if (length(x) == 0L || !anyNA(x)) return(x)
-  rev(fill_na_locf(rev(x), max_fill = max_fill))
-}
-
 #' Read a CSV file as a plain data.frame preserving exact column names (including hyphens).
 read_csv_df <- function(path) {
   utils::read.csv(path, stringsAsFactors = FALSE, check.names = FALSE, na.strings = c("NA", ""))
@@ -286,58 +255,6 @@ make_date_key <- function(df, by = c("year", "month", "day")) {
   } else {
     as.numeric(df$year) * 1e4 + as.numeric(df$month) * 1e2 + as.numeric(df$day)
   }
-}
-
-#' Fast base-R merge on unique (year, month, day[, hour]) keys.
-#'
-#' Uses O(n) hash `match()` when keys are unique and non-key columns do not
-#' collide, falling back to `base::merge()` otherwise. Preserves column order:
-#' `by`, then `x` non-key columns, then `y` non-key columns, sorted by `by`.
-merge_by_date <- function(x, y, by, all = FALSE, all.x = all, all.y = all, sort = TRUE) {
-  x <- as.data.frame(x, stringsAsFactors = FALSE)
-  y <- as.data.frame(y, stringsAsFactors = FALSE)
-  kx <- make_date_key(x, by)
-  ky <- make_date_key(y, by)
-
-  x_extra <- setdiff(names(x), by)
-  y_extra <- setdiff(names(y), by)
-
-  if (anyDuplicated(kx) || anyDuplicated(ky) || length(intersect(x_extra, y_extra)) > 0L) {
-    res <- base::merge(x, y, by = by, all = all, all.x = all.x, all.y = all.y, sort = sort)
-    rownames(res) <- NULL
-    return(res)
-  }
-
-  if (all.x && all.y) {
-    extra_y <- !(ky %in% kx)
-    all_keys <- c(kx, ky[extra_y])
-    key_df <- rbind(x[, by, drop = FALSE], y[extra_y, by, drop = FALSE])
-  } else if (all.y) {
-    all_keys <- ky
-    key_df <- y[, by, drop = FALSE]
-  } else if (all.x) {
-    all_keys <- kx
-    key_df <- x[, by, drop = FALSE]
-  } else {
-    keep_x <- kx %in% ky
-    all_keys <- kx[keep_x]
-    key_df <- x[keep_x, by, drop = FALSE]
-  }
-
-  if (isTRUE(sort) && length(all_keys) > 1L) {
-    ord <- order(all_keys)
-    all_keys <- all_keys[ord]
-    key_df <- key_df[ord, , drop = FALSE]
-  }
-
-  ix <- match(all_keys, kx)
-  iy <- match(all_keys, ky)
-
-  out <- key_df
-  for (col in x_extra) out[[col]] <- x[[col]][ix]
-  for (col in y_extra) out[[col]] <- y[[col]][iy]
-  rownames(out) <- NULL
-  out
 }
 
 # Publish a completed run using same-parent renames. Keep the backup if even

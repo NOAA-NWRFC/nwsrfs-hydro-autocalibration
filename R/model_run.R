@@ -50,7 +50,8 @@ check_model_forcing_limits <- function(mapping, run, forcing_adj, basin) {
     # Keep only optimized parameters in their original limits order.
     mapping$limits <- mapping$limits[!suppressed, , drop = FALSE]
     mapping$free_rows <- mapping$free_rows[!suppressed]
-    mapping$update_rows <- c(mapping$free_rows, mapping$inherited_rows)
+    mapping$update_rows <- c(mapping$free_rows,
+                             mapping$inherited_rows[mapping$source_rows %in% mapping$free_rows])
   }
   mapping$reported_limits <- mapping$limits
 

@@ -80,6 +80,9 @@ prepare_candidate_context <- function(model, basin_dir, obj_fun, obj_funs_env, f
 reject_model_candidate <- function(error) {
   reason <- conditionMessage(error)
   known_constraints <- c(
+    "SAC-SMA and SNOW-17 parameters (excluding elev, alat, and side) must be >= 0.",
+    "SAC-SMA parameters (excluding side) must be >= 0.",
+    "uh(): 'zone_area' must contain values > 0.",
     "Gamma UH 'unit_shape' must be a finite value > 0.",
     "Gamma UH 'unit_toc * unit_toc_adj' must be a finite value > 0.",
     "Gamma UH 'unit_scale' must be a finite value > 0.",
@@ -106,7 +109,11 @@ reject_model_candidate <- function(error) {
     sprintf("fa_nwrfc(): '%s_shift' must be within [-30, 30].", types),
     sprintf("fa_nwrfc(): '%s_lower_*' must be <= '%s_upper_*' for all 12 months.", types, types)
   )
-  if (!reason %in% c(known_constraints, forcing_constraints)) stop(error)
+  known_pattern <- grepl(
+    "^consuse\\(\\): 'peadj_m' must contain 12 finite values >= 0( for zone [^[:space:]].*)?\\.$",
+    reason
+  )
+  if (!reason %in% c(known_constraints, forcing_constraints) && !known_pattern) stop(error)
   stop(errorCondition(reason, class = "dds_candidate_rejection"))
 }
 
@@ -363,8 +370,9 @@ ep_dds <- function(ctx, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
     # Keep per-worker seeds un-flattened so distinctness can be verified per step
     worker_seeds_list[[as.character(i)]] <- lapply(ep_dds_results, function(x) x$seed)
 
+    prev_i <- i
     i <- i + p_iter
-    if (i %% 100L == 0L || i == t_iter) {
+    if ((i %/% 100L) > (prev_i %/% 100L) || i == t_iter) {
       log_progress(i, f_best[1L], p_iter, p_best)
     }
   }

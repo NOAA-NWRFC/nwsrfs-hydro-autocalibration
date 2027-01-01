@@ -94,7 +94,7 @@ normalize_dt_hours <- function(value) {
 # Metadata for new runs --------------------------------------------------------
 
 # Build metadata for a new calibration from the resolved controller options
-# and the public result returned by nwsrfsr_run().
+# and the public result returned by nwsrfs_run().
 run_settings_from_run <- function(run, objective_function, shift_sf = FALSE, forcing_adj = "all") {
   # The objective occupies one header line and keeps its original case.
   if (!is.character(objective_function) || length(objective_function) != 1L ||

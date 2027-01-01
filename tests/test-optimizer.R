@@ -540,6 +540,23 @@ test_that("Candidate boundary rejects a verified model constraint and propagates
   trial <- dds_trial(evaluate_candidate, invalid, ctx = ctx)
   expect_identical(trial$rejection, reason)
   expect_true(is.null(trial$score))
+  neg_sac <- p
+  neg_sac["uztwm_FSSO3-1"] <- -1
+  sac_reason <- "SAC-SMA and SNOW-17 parameters (excluding elev, alat, and side) must be >= 0."
+  sac_trial <- dds_trial(evaluate_candidate, neg_sac, ctx = ctx)
+  expect_identical(sac_trial$rejection, sac_reason)
+  expect_true(is.null(sac_trial$score))
+  for (msg in c(
+    "SAC-SMA parameters (excluding side) must be >= 0.",
+    "uh(): 'zone_area' must contain values > 0.",
+    "consuse(): 'peadj_m' must contain 12 finite values >= 0 for zone SFLN2-CU.",
+    "consuse(): 'peadj_m' must contain 12 finite values >= 0."
+  )) {
+    cond <- tryCatch(reject_model_candidate(simpleError(msg)), dds_candidate_rejection = identity)
+    expect_true(inherits(cond, "dds_candidate_rejection"), msg)
+    expect_identical(conditionMessage(cond), msg)
+  }
+  expect_error(reject_model_candidate(simpleError("unexpected failure")), "unexpected failure")
   expect_error(dds_trial(evaluate_candidate, p[-1L], ctx = ctx), "candidate value")
   bad <- ctx
   bad$baseline["area_elev"] <- list(NULL)
@@ -608,6 +625,49 @@ test_that("EDDS aggregates losing chains and preserves seeded traces across work
     }
   )
   expect_false(any(grepl("Fbest:", logs, fixed = TRUE)))
+
+  # When an initial draw is rejected, progress still logs across 100-iteration boundaries.
+  # With t_iter = 1050 and 1 initial retry, chunks advance i: 1 -> 1001 -> 1050.
+  fast_dir <- file.path(tmp, "R_fast")
+  dir.create(fast_dir)
+  stopifnot(all(file.copy(file.path(R_DIR, c("cli.R", "metrics.R", "parameters.R", "optimizer.R", "obj_fun.R")),
+                          fast_dir)))
+  cat("\nevaluate_candidate <- function(candidate, ctx, return_flow = FALSE) c(obj_fun = -1)\n",
+      file = file.path(fast_dir, "optimizer.R"), append = TRUE)
+  fast_ctx <- list(
+    basin = "MOCK",
+    objective_name = "kge_NULL",
+    daily = list(template = data.frame(flow_cfs = numeric(0L))),
+    objective = local({
+      calls <- 0L
+      function(daily, inst) {
+        calls <<- calls + 1L
+        if (calls == 1L) NA_real_ else -1
+      }
+    })
+  )
+  # Use a master evaluator that fails once on the initial draw and succeeds thereafter.
+  orig_eval <- evaluate_candidate
+  on.exit(assign("evaluate_candidate", orig_eval, envir = globalenv()), add = TRUE)
+  assign("evaluate_candidate", local({
+    calls <- 0L
+    function(candidate, ctx, return_flow = FALSE) {
+      calls <<- calls + 1L
+      if (calls == 1L) c(obj_fun = NA_real_) else c(obj_fun = -1)
+    }
+  }), envir = globalenv())
+  progress_logs <- character()
+  withCallingHandlers(
+    ep_dds(fast_ctx, data.frame(name = "x", min = 0, max = 1), t_iter = 1050L, n_cores = 1L,
+           seed = 77L, r_dir = fast_dir, cluster_type = "PSOCK"),
+    message = function(m) {
+      progress_logs <<- c(progress_logs, conditionMessage(m))
+      invokeRestart("muffleMessage")
+    }
+  )
+  iter_lines <- grep("^iter:", progress_logs, value = TRUE)
+  logged_iters <- as.integer(sub("^iter:[[:space:]]*([0-9]+).*$", "\\1", iter_lines))
+  expect_identical(logged_iters, c(1L, 1001L, 1050L))
 })
 
 test_that("instantaneous-only CV runs publish with zero, one, or two usable daily pairs", {

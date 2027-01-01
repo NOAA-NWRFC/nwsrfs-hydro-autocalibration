@@ -8,13 +8,6 @@
 # Precompute additive statistics for paired observations by water year and
 # water year x month. Each bootstrap draw then needs only column sums.
 
-#' Eligible timestamps on the full POR simulation grid, before splitting into folds.
-cv_scoring_grid <- function(por_inst) {
-  days <- sort(unique(make_date_key(por_inst)))
-  steps <- sort(unique(make_date_key(por_inst, c("year", "month", "day", "hour"))))
-  list(daily = days[-seq_len(365L)], inst = steps[-seq_len(365L * 4L)])
-}
-
 cv_after_warmup <- function(df, grid, instantaneous = FALSE) {
   if (instantaneous) {
     keep <- make_date_key(df, c("year", "month", "day", "hour")) %in% grid$inst
@@ -154,17 +147,27 @@ seasonal_volumes_by_year <- function(df, months) {
 # Inputs are post-warmup daily reports from the selected POR and CV runs.
 # Date coverage is independent of flow availability. Return the complete POR
 # years, comparable fold IDs, and a draw length based only on those folds.
-cv_bootstrap_plan <- function(por_daily, cv_daily, basin) {
+# Small partial water years strictly at the eligible POR boundaries (such as a
+# 1-day leap-year warmup stub or 1-2 missing days at the end of the daily
+# record) are tolerated so boundary folds still compare against the POR pool.
+cv_bootstrap_plan <- function(por_daily, cv_daily, basin, boundary_tolerance_days = 7L) {
   dates_from <- function(daily) {
     as.Date(sprintf("%04d-%02d-%02d", daily$year, daily$month, daily$day), format = "%Y-%m-%d")
   }
+  wy_expected_dates <- function(year) {
+    seq(as.Date(sprintf("%d-10-01", year - 1L)),
+        as.Date(sprintf("%d-09-30", year)), by = "day")
+  }
+
   por_dates <- dates_from(por_daily)
+  por_valid <- por_dates[!is.na(por_dates)]
+  por_min <- if (length(por_valid)) min(por_valid) else as.Date(NA)
+  por_max <- if (length(por_valid)) max(por_valid) else as.Date(NA)
+
   by_year <- split(por_dates, por_daily$year + (por_daily$month >= 10L))
   years <- as.integer(names(by_year))
   complete <- vapply(seq_along(years), function(i) {
-    year <- years[i]
-    expected <- seq(as.Date(sprintf("%d-10-01", year - 1L)),
-                    as.Date(sprintf("%d-09-30", year)), by = "day")
+    expected <- wy_expected_dates(years[i])
     dates <- by_year[[i]]
     # Match actual dates rather than row counts. A leap year needs February
     # 29, and a duplicate date cannot compensate for a missing day.
@@ -177,21 +180,58 @@ cv_bootstrap_plan <- function(por_daily, cv_daily, basin) {
   lengths <- vapply(folds, function(fold) {
     period <- validation[which(validation$fold == fold), , drop = FALSE]
     dates <- dates_from(period)
-    years <- sort(unique(period$year + (period$month >= 10L)))
-    missing_years <- setdiff(years, pool)
-    reason <- if (!length(dates) || anyNA(dates)) {
-      "no valid eligible validation dates"
+    if (!length(dates) || anyNA(dates)) {
+      reason <- "no valid eligible validation dates"
     } else if (anyDuplicated(dates) || any(diff(sort(dates)) != 1)) {
-      "eligible validation dates have gaps or duplicates"
-    } else if (format(min(dates), "%m-%d") != "10-01" || format(max(dates), "%m-%d") != "09-30") {
-      "eligible validation period starts or ends in a partial water year"
+      reason <- "eligible validation dates have gaps or duplicates"
     } else if (!length(pool)) {
-      "period-of-record run has no complete eligible water years"
-    } else if (length(missing_years)) {
-      paste("water years outside the complete period-of-record pool:",
-            paste(missing_years, collapse = ", "))
+      reason <- "period-of-record run has no complete eligible water years"
     } else {
-      return(length(years))
+      dates <- sort(dates)
+      wy_vec <- as.integer(format(dates, "%Y")) + (as.integer(format(dates, "%m")) >= 10L)
+      fold_by_year <- split(dates, wy_vec)
+      fold_years <- as.integer(names(fold_by_year))
+      n_years <- length(fold_years)
+      wy_complete <- logical(n_years)
+      wy_count <- integer(n_years)
+      wy_expected <- integer(n_years)
+      for (k in seq_len(n_years)) {
+        expected <- wy_expected_dates(fold_years[k])
+        wy_expected[k] <- length(expected)
+        wy_count[k] <- length(fold_by_year[[k]])
+        wy_complete[k] <- wy_count[k] == wy_expected[k] && all(fold_by_year[[k]] == expected)
+      }
+
+      complete_years <- fold_years[wy_complete]
+      partial_idx <- which(!wy_complete)
+      effective_years <- length(complete_years)
+      partial_ok <- TRUE
+      for (k in partial_idx) {
+        at_start <- (k == 1L) && !is.na(por_min) && (dates[1L] == por_min)
+        at_end <- (k == n_years) && !is.na(por_max) && (dates[length(dates)] == por_max)
+        if (!at_start && !at_end) {
+          partial_ok <- FALSE
+          break
+        }
+        if (wy_count[k] <= boundary_tolerance_days) {
+          next
+        } else if ((wy_expected[k] - wy_count[k]) <= boundary_tolerance_days) {
+          effective_years <- effective_years + 1L
+        } else {
+          partial_ok <- FALSE
+          break
+        }
+      }
+
+      missing_years <- setdiff(complete_years, pool)
+      if (!partial_ok || !length(complete_years)) {
+        reason <- "eligible validation period starts or ends in a partial water year"
+      } else if (length(missing_years)) {
+        reason <- paste("water years outside the complete period-of-record pool:",
+                        paste(missing_years, collapse = ", "))
+      } else {
+        return(as.integer(min(effective_years, length(pool))))
+      }
     }
     warning("Basin ", basin, ", fold ", fold, ": skipping bootstrap comparison because ", reason,
             ". Observed CV metrics will still be reported.", call. = FALSE, immediate. = TRUE)

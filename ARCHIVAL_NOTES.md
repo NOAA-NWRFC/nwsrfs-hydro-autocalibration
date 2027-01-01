@@ -86,12 +86,12 @@ The earlier validation checks below ran against isolated scratch copies. The res
 - **Independent `dds()` / `ep_dds()` parity:** Prior to removing the legacy harness from the repository, the reimplementation matched it bit-for-bit on synthetic objectives and within `1e-12` on real `FSSO3` NWSRFS calls under both `FORK` and forced `PSOCK`. [tests/test-optimizer.R](tests/test-optimizer.R) continues to test bounds, monotonic improvement, and `FORK`/`PSOCK` determinism directly.
 - **Bootstrap parity:** Centered sufficient-statistics bootstrap matched direct `NSE`/`pbias`/`KGE`/`rPearson` calculation to `< 1e-12` across all 5 temporal groupings.
 - **Metrics vs `hydroGOF`:** 345/345 checks passed with 0 mismatches (`tol = 1e-9`).
-- **Parallel backend & Windows PSOCK:** `test-parallel.R` passed 9/9 checks under both `FORK` and forced `PSOCK`; `--seed` replay produced bit-for-bit identical `pars_optimal.csv` and `objfun_trace.csv` across `FORK` and forced `PSOCK`.
+- **Parallel backend & Windows PSOCK:** [tests/test-parallel.R](tests/test-parallel.R) passed 9/9 checks under both `FORK` and forced `PSOCK`; `--seed` replay produced bit-for-bit identical `pars_optimal.csv` and `objfun_trace.csv` across `FORK` and forced `PSOCK`.
 - **`nwsrfsr::nwsrfs_run()` compatibility:** Confirmed generated outputs load cleanly via `nwsrfsr::nwsrfs_run()`.
 
 ### CRAN `nwsrfsr 1.0.3` vs. GitHub `nwsrfsr 1.1.1`
 
-The full test suite ([tests/run-tests.R](tests/run-tests.R), 37 tests) and `test-parallel.R` (`FORK` and `PSOCK`) passed completely on both CRAN `nwsrfsr 1.0.3` (44.5 s) and GitHub `nwsrfsr` tag `v1.1.1` (32.2 s). Direct model comparison on Aug 12 optimal parameters:
+The full test suite ([tests/run-tests.R](tests/run-tests.R), 37 tests) and [tests/test-parallel.R](tests/test-parallel.R) (`FORK` and `PSOCK`) passed completely on both CRAN `nwsrfsr 1.0.3` (44.5 s) and GitHub `nwsrfsr` tag `v1.1.1` (32.2 s). Direct model comparison on Aug 12 optimal parameters:
 
 | Basin | `1.0.3` Obj | `1.1.1` Obj | Max Daily Flow Diff | Notes |
 | --- | ---: | ---: | ---: | --- |

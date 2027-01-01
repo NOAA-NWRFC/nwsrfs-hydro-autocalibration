@@ -754,6 +754,40 @@ test_that("bootstrap coverage uses exact water years independently of missing fl
   expect_identical(no_pool$sample_size, 0L)
 })
 
+test_that("bootstrap coverage tolerates small POR record-boundary partial years without allowing interior partials", {
+  # Mirrors FSSO3/NRKW1/SAKW1/WCHW1/WGCM8: leap-year 365-day warmup starts on
+  # 1980-09-30 (1-day WY1980 stub) and daily output ends on 1986-09-28 (363-day WY1986).
+  por <- cv_test_dates(seq(as.Date("1980-09-30"), as.Date("1986-09-28"), by = "day"))
+  fold <- function(id, from, to) {
+    transform(cv_test_dates(seq(as.Date(from), as.Date(to), by = "day")), fold = id, period = "valid")
+  }
+  cv <- rbind(
+    fold("1", "1980-09-30", "1982-09-30"),  # 1-day leading stub at por_min + 2 full WYs -> 2 WYs
+    fold("2", "1982-10-01", "1984-09-30"),  # 2 exact full WYs -> 2 WYs
+    fold("3", "1984-10-01", "1986-09-28"),  # 1 full WY + 363-day trailing WY at por_max -> 2 WYs
+    fold("4", "1981-09-30", "1983-09-30"),  # 1-day interior stub NOT at por_min -> rejected
+    fold("5", "1985-10-01", "1986-09-28")   # 0 complete WYs -> rejected
+  )
+  warnings <- character()
+  plan <- withCallingHandlers(cv_bootstrap_plan(por, cv, "BOUND"), warning = function(w) {
+    warnings <<- c(warnings, conditionMessage(w))
+    invokeRestart("muffleWarning")
+  })
+  expect_identical(plan$pool, 1981:1985)
+  expect_identical(plan$folds, c("1", "2", "3"))
+  expect_identical(plan$sample_size, 2L)
+  expect_identical(length(warnings), 2L)
+  expect_true(any(grepl("BOUND, fold 4:.*partial water year", warnings)))
+  expect_true(any(grepl("BOUND, fold 5:.*partial water year", warnings)))
+
+  # A large mid-year partial at por_min (e.g., 6 months) is still rejected.
+  mid_por <- cv_test_dates(seq(as.Date("2000-04-01"), as.Date("2003-09-30"), by = "day"))
+  mid_cv <- fold("1", "2000-04-01", "2002-09-30")
+  mid_plan <- suppressWarnings(cv_bootstrap_plan(mid_por, mid_cv, "MID"))
+  expect_identical(mid_plan$folds, character())
+  expect_identical(mid_plan$sample_size, 0L)
+})
+
 test_that("CV plots retain unsupported folds and bootstrap only supported periods under PSOCK", {
   tmp <- tempfile("cv_boot_coverage_")
   dir.create(tmp)
