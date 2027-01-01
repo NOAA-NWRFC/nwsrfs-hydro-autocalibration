@@ -352,6 +352,8 @@ test_that("cv-plots.R preserves runs on non-finite POR/CV scores with --cleanup 
 
   r_q95_empty <- run_rscript(c(cvp, "--dir", tmp, "--basins", "TESTB", "--num_cores", "1", "--n_boot", "50", "--seed", "3"))
   expect_identical(r_q95_empty$status, 0L, paste(r_q95_empty$output, collapse = "\n"))
+  expect_true(any(grepl("TESTB, fold 1, metric .*Instantaneous.*0 usable pairs",
+                       r_q95_empty$output)))
   expect_true(file.size(file.path(tmp, "cv_plots", "TESTB_CV_Plot.png")) > 5000)
 })
 
@@ -382,20 +384,23 @@ test_that("CV cleanup ranks by combined NKGE, then calibration NKGE, then direct
   make_run <- function(name, cal_bias, val_bias = NULL) {
     path <- file.path(b_dir, name)
     dir.create(path)
-    write_run_settings(file.path(path, "run_settings.txt"), cv_test_settings())
+    # Request instantaneous high-flow metrics without supplying observations at
+    # that cadence. Daily observations must still decide the combined winner.
+    write_run_settings(file.path(path, "run_settings.txt"), cv_test_settings("kge_kge"))
     cal <- if (is.null(val_bias)) daily else daily[daily$year < 2002L, ]
     cal$sim_flow_cfs <- cal$flow_cfs + cal_bias * ave(cal$flow_cfs, cal$year, cal$month)
     write_csv_df(cal, file.path(path, "optimal_daily.csv"))
     inst <- cv_test_inst(cal)
+    inst$flow_cfs <- NA_real_
     if (is.null(val_bias)) inst <- last_sample(inst)
     write_csv_df(inst, file.path(path, "optimal_6hr_inst.csv"))
     if (!is.null(val_bias)) {
       val <- daily[daily$year == 2002L, ]
       val$sim_flow_cfs <- val$flow_cfs + val_bias * ave(val$flow_cfs, val$month)
       write_csv_df(val, file.path(path, "validation_daily.csv"))
-      # Even daily-only scoring needs the full instantaneous timeline to
-      # recover the warmup cutoff from both periods.
-      write_csv_df(last_sample(cv_test_inst(val)), file.path(path, "validation_6hr_inst.csv"))
+      validation_inst <- cv_test_inst(val)
+      validation_inst$flow_cfs <- NA_real_
+      write_csv_df(last_sample(validation_inst), file.path(path, "validation_6hr_inst.csv"))
     }
   }
 
@@ -412,6 +417,9 @@ test_that("CV cleanup ranks by combined NKGE, then calibration NKGE, then direct
   preview <- run_rscript(cmd)
   expect_identical(preview$status, 0L, paste(preview$output, collapse = "\n"))
   expect_true(any(grepl("CV best runs: +results_cv_1_03", preview$output)))
+  expect_true(any(grepl("0 usable pairs; observation file is missing: flow_instantaneous_TESTB.csv",
+                       preview$output, fixed = TRUE)))
+  expect_true(file.size(file.path(tmp, "cv_plots", "TESTB_CV_Plot.png")) > 5000)
   expect_identical(length(list.dirs(b_dir, FALSE, FALSE)), 7L)
 
   cleaned <- run_rscript(c(cmd, "--cleanup"))
@@ -579,4 +587,112 @@ test_that("CV metadata conflicts preserve all runs and separate three- and six-h
   expect_true(dir.exists(file.path(tmp, "GOOD6", "results_por_02")))
   raw <- read_csv_df(file.path(tmp, "GOOD3", "flow_instantaneous_GOOD3.csv"))
   expect_equal(tail(raw$flow_cfs, 1L), -999)
+})
+
+# Capture the reporting warnings so the tests can assert the context and
+# still check the returned values from the same call.
+cv_test_validation_report <- function(...) {
+  messages <- character()
+  metrics <- withCallingHandlers(
+    compute_cv_performance(...),
+    warning = function(w) {
+      messages <<- c(messages, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  list(metrics = metrics, warnings = messages)
+}
+
+test_that("NRKW1 and WGCM8 retain daily validation metrics without instantaneous observations", {
+  tmp <- tempfile("cv_observation_coverage_")
+  dir.create(tmp)
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  expected <- list(NRKW1 = c(3653L, 4018L), WGCM8 = 3288L)
+  cols <- c("year", "month", "day", "hour")
+  for (basin in names(expected)) {
+    path <- copy_basin_inputs(REPO_ROOT, "2zone", basin, tmp)
+    grid <- read_csv_df(file.path(path, paste0("forcing_por_", basin, "-1.csv")))[cols]
+    obs_files <- file.path(path, paste0(c("flow_daily_", "flow_instantaneous_"), basin, ".csv"))
+    raw <- lapply(obs_files, read_csv_df)
+    daily_obs <- clean_observed_outlet(raw[[1L]], basin, obs_files[1L])
+    inst_obs <- clean_observed_outlet(raw[[2L]], basin, obs_files[2L])
+    calendar <- test_complete_dates(grid)
+    folds <- seq_along(expected[[basin]])
+
+    # Verify observation coverage on the actual saved basin grid and fold
+    # definitions before supplying any synthetic model output.
+    daily <- lapply(folds, function(fold) {
+      keys <- read_cv_fold(path, fold, grid)
+      masks <- derive_scoring_masks(grid, 6L, calendar, list(localflow_logic = TRUE),
+                                    daily_obs, inst_obs, keys)
+      observed_daily <- with(masks$daily, eligible & validation & observed)
+      observed_inst <- with(masks$instantaneous, eligible & validation & observed)
+      expect_identical(sum(observed_daily), expected[[basin]][fold])
+      expect_identical(sum(observed_inst), 0L)
+      sub <- daily_obs[masks$daily$obs_index[observed_daily], c("year", "month", "day", "flow_cfs")]
+      sub$sim_flow_cfs <- 1.1 * sub$flow_cfs
+      sub$period <- "valid"
+      sub$fold <- as.character(fold)
+      sub
+    })
+
+    result <- cv_test_validation_report(do.call(rbind, daily), data.frame(), TRUE, basin)
+    for (fold in folds) {
+      metrics <- result$metrics[result$metrics$fold == fold, ]
+      expect_identical(nrow(metrics), 20L)
+      expect_true(all(is.finite(metrics$value[metrics$temporal == "All Daily"])))
+      high <- metrics[grepl("Instantaneous", metrics$temporal, fixed = TRUE), ]
+      expect_identical(high$metric, c("nnse", "npbias", "nkge", "R2"))
+      expect_identical(high$value, rep(NA_real_, 4L))
+      messages <- grep(paste0(basin, ", fold ", fold, ", metric .*Instantaneous.*0 usable pairs"),
+                       result$warnings, value = TRUE)
+      expect_identical(length(messages), 4L)
+    }
+  }
+})
+
+test_that("validation metrics retain supported values independently for incomplete and complete folds", {
+  dates <- seq(as.Date("2001-01-01"), as.Date("2003-12-31"), by = "day")
+  complete <- data.frame(year = as.integer(format(dates, "%Y")),
+                         month = as.integer(format(dates, "%m")),
+                         day = as.integer(format(dates, "%d")),
+                         flow_cfs = seq_along(dates), period = "valid", fold = "1")
+  complete$sim_flow_cfs <- complete$flow_cfs * 1.05
+  daily <- rbind(complete, transform(complete, fold = "2", sim_flow_cfs = 10))
+  q95 <- complete[10:30, ]
+  high <- rbind(q95, transform(q95[1:3, ], fold = "2", flow_cfs = 10, sim_flow_cfs = 9:11))
+  result <- cv_test_validation_report(daily, high, TRUE, "TESTB")
+
+  # The fully covered fold retains the existing formulas for all categories.
+  mth <- vapply(split(complete, complete$month),
+                function(x) cv_four_metrics(x$sim_flow_cfs, x$flow_cfs), numeric(4L))
+  apr <- seasonal_volumes_by_year(complete, 4:9)
+  jan <- seasonal_volumes_by_year(complete, 1:7)
+  reference <- c(cv_four_metrics(complete$sim_flow_cfs, complete$flow_cfs), rowMeans(mth),
+                 cv_four_metrics(apr$sim_volume, apr$volume),
+                 cv_four_metrics(jan$sim_volume, jan$volume),
+                 cv_four_metrics(q95$sim_flow_cfs, q95$flow_cfs))
+  expect_equal(result$metrics$value[result$metrics$fold == "1"], unname(reference))
+  expect_false(any(grepl("TESTB, fold 1, metric", result$warnings, fixed = TRUE)))
+
+  # Constant simulated values rule out correlation and KGE, but NSE and bias
+  # still have enough information. Constant observed high flows leave bias.
+  fold2 <- result$metrics[result$metrics$fold == "2", ]
+  expect_identical(is.finite(fold2$value[fold2$temporal == "All Daily"]),
+                   c(TRUE, TRUE, FALSE, FALSE))
+  expect_identical(is.finite(fold2$value[grepl("Instantaneous", fold2$temporal)]),
+                   c(FALSE, TRUE, FALSE, FALSE))
+  expect_true(any(grepl("fold 2, metric nnse .*Instantaneous.*3 usable pairs; observations have zero variance",
+                       result$warnings)))
+  expect_true(any(grepl("fold 2, metric R2 .*Monthly Binned.*Jan .*simulated values have zero variance",
+                       result$warnings)))
+
+  # A single high-flow pair supports bias alone. No daily values are used as
+  # a fallback for the other instantaneous metrics.
+  one <- cv_test_validation_report(complete, q95[1L, ], TRUE, "TESTB")
+  high_values <- one$metrics$value[grepl("Instantaneous", one$metrics$temporal)]
+  expect_identical(high_values, c(NA_real_, 0.95, NA_real_, NA_real_))
+  expect_true(any(grepl("1 usable pairs; requires at least two pairs", one$warnings, fixed = TRUE)))
+  expect_error(compute_cv_performance(complete, data.frame(fold = "1"), TRUE, "TESTB"),
+               "Expected fold, period and flow pairs")
 })

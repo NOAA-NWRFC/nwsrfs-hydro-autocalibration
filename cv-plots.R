@@ -297,9 +297,18 @@ process_basin_cv <- function(basin, basin_seed) {
     basin_dir,
     paste0(if (logic_inst) "flow_instantaneous_" else "flow_daily_", basin, ".csv")
   )
-  peak_df <- clean_observed_outlet(read_csv_df(peak_file), basin, peak_file)
   por_grid <- grids[[por_results_best]]
-  peak_th <- cv_high_flow_threshold(peak_df, por_grid, instantaneous = logic_inst)
+  peak_th <- NA_real_
+  q95_reason <- NULL
+  if (file.exists(peak_file)) {
+    peak_df <- clean_observed_outlet(read_csv_df(peak_file), basin, peak_file)
+    peak_th <- cv_high_flow_threshold(peak_df, por_grid, instantaneous = logic_inst)
+    if (is.na(peak_th)) q95_reason <- "no finite eligible observations to estimate Q95"
+  } else {
+    # Missing observations leave this threshold unavailable. The empty Q95
+    # subsets then carry no pairs, while daily validation can still proceed.
+    q95_reason <- paste("observation file is missing:", basename(peak_file))
+  }
 
   if (logic_inst) {
     # Load the selected runs' instantaneous flows only when the objective
@@ -349,7 +358,8 @@ process_basin_cv <- function(basin, basin_seed) {
   }
 
   # The metrics shown for CV use the withheld period of each selected run.
-  cv_performance <- compute_cv_performance(cv_results_runs_best, cv_results_runs_best_95th, logic_inst)
+  cv_performance <- compute_cv_performance(cv_results_runs_best, cv_results_runs_best_95th,
+                                           logic_inst, basin, q95_reason)
 
   # Bootstrap the period-of-record reference
 

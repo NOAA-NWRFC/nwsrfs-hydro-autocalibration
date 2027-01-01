@@ -422,19 +422,21 @@ plot_cv_summary <- function(bs_performance, cv_performance, basin, caption, file
         graphics::segments(ti - 0.2, vals[1L], ti + 0.2, vals[1L], col = "black", lwd = 1.2)
       }
 
-      # Deterministic slight horizontal offset per fold so points don't collide
+      # Keep the same fold offsets and category labels when a value is
+      # unavailable. Only draw points at finite metric scores.
       cv_t <- sub_cv[as.character(sub_cv$temporal) == t_lbl, , drop = FALSE]
-      if (nrow(cv_t) > 0L) {
+      available <- is.finite(cv_t$value)
+      if (any(available)) {
         offsets <- if (nrow(cv_t) == 1L) {
           0
         } else {
           seq(-0.08, 0.08, length.out = nrow(cv_t))
         }
         graphics::points(
-          x = ti + offsets,
-          y = cv_t$value,
+          x = ti + offsets[available],
+          y = cv_t$value[available],
           pch = 21,
-          bg = fold_cols[as.character(cv_t$fold)],
+          bg = fold_cols[as.character(cv_t$fold[available])],
           col = "black",
           cex = 1.1,
           lwd = 0.8
