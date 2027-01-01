@@ -27,7 +27,7 @@ Rscript -e "renv::restore()"
 Rscript -e 'stopifnot(packageVersion("nwsrfsr") == "1.1.1"); renv::status()'
 ```
 
-The project startup file bootstraps `renv` if needed. Restore uses the frozen Posit Package Manager snapshot for repository packages and the GitHub source URL in the lockfile for `nwsrfsr`. Run the examples with project startup enabled so they use the restored library.
+The project startup file bootstraps `renv` if needed. Restore uses the frozen Posit Package Manager snapshot for repository packages and downloads the pinned `nwsrfsr` 1.1.1 source bundle from NOAA R-universe using the checksum-addressed URL in the lockfile. Run the examples with project startup enabled so they use the restored library.
 
 For the published 2026 JAWRA workflow, use the `paper-submission` tag. Changes to warmup scoring, CONSUSE aggregation, and model inputs can change calibrated parameters in the archival workflow. Earlier version comparisons and their scope are recorded in [ARCHIVAL_NOTES.md](ARCHIVAL_NOTES.md).
 
