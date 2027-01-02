@@ -146,6 +146,7 @@ configuration_update_parity <- function(basin, case, grid, withheld, shift_sf) {
   expect_configuration_model(model$run, case, grid)
   snapshot <- serialize(model$run, NULL)
   ctx <- suppressWarnings(prepare_candidate_context(model, basin, "kge_NULL", obj_funs, fold = 1L))
+  plan_snapshot <- serialize(ctx$plan, NULL)
   candidates <- lapply(c(0.4, 0.6), function(frac) candidate_at_fraction(ctx$mapping, frac))
   previous <- NULL
   first <- NULL
@@ -154,6 +155,8 @@ configuration_update_parity <- function(basin, case, grid, withheld, shift_sf) {
     candidate <- candidates[[c(1L, 2L, 1L)[i]]]
     configuration_stage(paste("candidate", c("A", "B", "A again")[i]), {
       updated <- nwsrfsr::update_pars(ctx$baseline, parameter_updates(ctx$mapping, candidate))
+      evaluated_sim <- nwsrfsr::nwsrfs_eval(ctx$plan, parameter_update_values(ctx$mapping, candidate))
+      expect_identical(evaluated_sim, updated$sim, "prepared plan vs update_pars")
       fresh <- fresh_candidate_run(basin, ctx$mapping, candidate, shift_sf, case$forcing)
       expect_configuration_model(updated, case, grid)
       expect_configuration_model(fresh, case, grid)
@@ -194,6 +197,7 @@ configuration_update_parity <- function(basin, case, grid, withheld, shift_sf) {
   expect_identical(scores[1L], scores[3L])
   expect_false(identical(scores[1L], scores[2L]))
   expect_identical(serialize(ctx$baseline, NULL), snapshot)
+  expect_identical(serialize(ctx$plan, NULL), plan_snapshot)
   first
 }
 
@@ -229,7 +233,7 @@ expect_configuration_winner <- function(basin, case, grid, run_dir, withheld, sh
   expect_identical(settings$dt_hours, case$dt)
   expect_identical(settings$forcing_adj, case$forcing)
   expect_identical(settings$objective_function, "kge_NULL")
-  expect_identical(settings$nwsrfsr_version, "1.1.1")
+  expect_identical(settings$nwsrfsr_version, "1.1.2")
   expect_identical(settings$header$iterations, "5")
   expect_identical(settings$header$cores_utilized_for_parallelization,
                    if (is.null(withheld)) "1" else "2")

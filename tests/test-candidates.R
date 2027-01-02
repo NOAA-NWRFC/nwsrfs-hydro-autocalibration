@@ -43,6 +43,7 @@ test_that("Candidate scoring matches A, B, A fresh runs on four basins under bot
         objective(results_daily, results_inst)
       }
       ctx <- suppressWarnings(prepare_candidate_context(model, basin, objective_name, probe, fold))
+      plan_snapshot <- serialize(ctx$plan, NULL)
       candidates <- lapply(c(0.4, 0.6), function(fraction) candidate_at_fraction(ctx$mapping, fraction))
       fresh <- lapply(candidates, function(p) {
         fresh_candidate_run(basin, ctx$mapping, p, shift_sf, forcing_adj)
@@ -67,6 +68,8 @@ test_that("Candidate scoring matches A, B, A fresh runs on four basins under bot
         p <- candidates[[j]]
         reference <- fresh[[j]]
         updated <- nwsrfsr::update_pars(ctx$baseline, parameter_updates(ctx$mapping, p))
+        evaluated_sim <- nwsrfsr::nwsrfs_eval(ctx$plan, parameter_update_values(ctx$mapping, p))
+        expect_identical(evaluated_sim, updated$sim, basin_name)
         # Fresh CSVs can round fractional bounds. Compare flows to a tight relative tolerance.
         expect_equal(updated$sim, reference$sim, tolerance = 1e-10, info = basin_name)
         expect_identical(is.na(updated$sim), is.na(reference$sim), basin_name)
@@ -117,6 +120,7 @@ test_that("Candidate scoring matches A, B, A fresh runs on four basins under bot
       expect_identical(scores[1L], scores[3L], basin_name)
       expect_false(identical(scores[1L], scores[2L]), basin_name)
       expect_identical(serialize(ctx$baseline, NULL), snapshot, basin_name)
+      expect_identical(serialize(ctx$plan, NULL), plan_snapshot, basin_name)
     }
   }
 })
