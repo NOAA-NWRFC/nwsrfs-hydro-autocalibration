@@ -8,13 +8,6 @@
 # Precompute additive statistics for paired observations by water year and
 # water year x month. Each bootstrap draw then needs only column sums.
 
-#' Eligible timestamps on the full POR simulation grid, before splitting into folds.
-cv_scoring_grid <- function(por_inst) {
-  days <- sort(unique(make_date_key(por_inst)))
-  steps <- sort(unique(make_date_key(por_inst, c("year", "month", "day", "hour"))))
-  list(daily = days[-seq_len(365L)], inst = steps[-seq_len(365L * 4L)])
-}
-
 cv_after_warmup <- function(df, grid, instantaneous = FALSE) {
   if (instantaneous) {
     keep <- make_date_key(df, c("year", "month", "day", "hour")) %in% grid$inst
@@ -26,7 +19,9 @@ cv_after_warmup <- function(df, grid, instantaneous = FALSE) {
 
 cv_high_flow_threshold <- function(observed, grid, instantaneous) {
   eligible <- cv_after_warmup(observed, grid, instantaneous)
-  stats::quantile(eligible$flow_cfs, 0.95, na.rm = TRUE, names = FALSE)
+  # A missing or nonfinite observation cannot contribute to the percentile.
+  flow <- eligible$flow_cfs[is.finite(eligible$flow_cfs)]
+  stats::quantile(flow, 0.95, names = FALSE)
 }
 
 #' Compute the four normalized CV metrics (nnse, npbias, nkge, R2) directly from vectors.
@@ -146,6 +141,109 @@ seasonal_volumes_by_year <- function(df, months) {
   )
 }
 
+# Bootstrap coverage -----------------------------------------------------------
+
+# Determine which validation periods the water-year bootstrap can represent.
+# Inputs are post-warmup daily reports from the selected POR and CV runs.
+# Date coverage is independent of flow availability. Return the complete POR
+# years, comparable fold IDs, and a draw length based only on those folds.
+# Small partial water years strictly at the eligible POR boundaries (such as a
+# 1-day leap-year warmup stub or 1-2 missing days at the end of the daily
+# record) are tolerated so boundary folds still compare against the POR pool.
+cv_bootstrap_plan <- function(por_daily, cv_daily, basin, boundary_tolerance_days = 7L) {
+  dates_from <- function(daily) {
+    as.Date(sprintf("%04d-%02d-%02d", daily$year, daily$month, daily$day), format = "%Y-%m-%d")
+  }
+  wy_expected_dates <- function(year) {
+    seq(as.Date(sprintf("%d-10-01", year - 1L)),
+        as.Date(sprintf("%d-09-30", year)), by = "day")
+  }
+
+  por_dates <- dates_from(por_daily)
+  por_valid <- por_dates[!is.na(por_dates)]
+  por_min <- if (length(por_valid)) min(por_valid) else as.Date(NA)
+  por_max <- if (length(por_valid)) max(por_valid) else as.Date(NA)
+
+  by_year <- split(por_dates, por_daily$year + (por_daily$month >= 10L))
+  years <- as.integer(names(by_year))
+  complete <- vapply(seq_along(years), function(i) {
+    expected <- wy_expected_dates(years[i])
+    dates <- by_year[[i]]
+    # Match actual dates rather than row counts. A leap year needs February
+    # 29, and a duplicate date cannot compensate for a missing day.
+    length(dates) == length(expected) && !anyNA(dates) && all(sort(dates) == expected)
+  }, logical(1L))
+  pool <- years[complete]
+
+  folds <- sort(unique(as.character(cv_daily$fold)))
+  validation <- cv_daily[which(cv_daily$period == "valid"), , drop = FALSE]
+  lengths <- vapply(folds, function(fold) {
+    period <- validation[which(validation$fold == fold), , drop = FALSE]
+    dates <- dates_from(period)
+    if (!length(dates) || anyNA(dates)) {
+      reason <- "no valid eligible validation dates"
+    } else if (anyDuplicated(dates) || any(diff(sort(dates)) != 1)) {
+      reason <- "eligible validation dates have gaps or duplicates"
+    } else if (!length(pool)) {
+      reason <- "period-of-record run has no complete eligible water years"
+    } else {
+      dates <- sort(dates)
+      wy_vec <- as.integer(format(dates, "%Y")) + (as.integer(format(dates, "%m")) >= 10L)
+      fold_by_year <- split(dates, wy_vec)
+      fold_years <- as.integer(names(fold_by_year))
+      n_years <- length(fold_years)
+      wy_complete <- logical(n_years)
+      wy_count <- integer(n_years)
+      wy_expected <- integer(n_years)
+      for (k in seq_len(n_years)) {
+        expected <- wy_expected_dates(fold_years[k])
+        wy_expected[k] <- length(expected)
+        wy_count[k] <- length(fold_by_year[[k]])
+        wy_complete[k] <- wy_count[k] == wy_expected[k] && all(fold_by_year[[k]] == expected)
+      }
+
+      complete_years <- fold_years[wy_complete]
+      partial_idx <- which(!wy_complete)
+      effective_years <- length(complete_years)
+      partial_ok <- TRUE
+      for (k in partial_idx) {
+        at_start <- (k == 1L) && !is.na(por_min) && (dates[1L] == por_min)
+        at_end <- (k == n_years) && !is.na(por_max) && (dates[length(dates)] == por_max)
+        if (!at_start && !at_end) {
+          partial_ok <- FALSE
+          break
+        }
+        if (wy_count[k] <= boundary_tolerance_days) {
+          next
+        } else if ((wy_expected[k] - wy_count[k]) <= boundary_tolerance_days) {
+          effective_years <- effective_years + 1L
+        } else {
+          partial_ok <- FALSE
+          break
+        }
+      }
+
+      missing_years <- setdiff(complete_years, pool)
+      if (!partial_ok || !length(complete_years)) {
+        reason <- "eligible validation period starts or ends in a partial water year"
+      } else if (length(missing_years)) {
+        reason <- paste("water years outside the complete period-of-record pool:",
+                        paste(missing_years, collapse = ", "))
+      } else {
+        return(as.integer(min(effective_years, length(pool))))
+      }
+    }
+    warning("Basin ", basin, ", fold ", fold, ": skipping bootstrap comparison because ", reason,
+            ". Observed CV metrics will still be reported.", call. = FALSE, immediate. = TRUE)
+    0L
+  }, integer(1L))
+  supported <- lengths > 0L
+  # Keep the shared, typical fold length used for the existing comparison
+  # plot. Partial or discontinuous folds contribute no years to the estimate.
+  sample_size <- if (any(supported)) as.integer(round(mean(lengths[supported]))) else 0L
+  list(pool = pool, folds = folds[supported], sample_size = sample_size)
+}
+
 #' Precompute all water-year sufficient-statistic tables for stationary bootstrapping.
 prepare_bootstrap_stats <- function(sim_daily, sim_95th, wy_pool, inst_logic) {
   sd_df <- as.data.frame(sim_daily, stringsAsFactors = FALSE)
@@ -260,80 +358,137 @@ run_bootstrap_chunk <- function(bs_stats, sample_size, bs_iter = 1000L, wy_draws
   rbind_dfs(parts)
 }
 
-#' Compute cross-validation validation-period metrics across all 5 temporal groupings.
-compute_cv_performance <- function(cv_daily_best, cv_95th_best, logic_inst) {
-  cv_df <- as.data.frame(cv_daily_best, stringsAsFactors = FALSE)
-  cv_val <- cv_df[cv_df$period == "valid", , drop = FALSE]
-  folds <- sort(unique(cv_val$fold))
-  metric_names <- c("nnse", "npbias", "nkge", "R2")
+# Validation reporting ---------------------------------------------------------
 
-  make_rows <- function(fold_vec, mat, temporal_lbl) {
-    if (length(fold_vec) == 0L) return(NULL)
-    nr <- length(fold_vec)
-    data.frame(
-      fold = rep(fold_vec, times = 4L),
-      metric = rep(metric_names, each = nr),
-      value = as.numeric(mat),
-      type = rep("CV \n run", 4L * nr),
-      temporal = rep(temporal_lbl, 4L * nr),
-      stringsAsFactors = FALSE
-    )
+# Evaluate each metric on the same finite pairs. Bias needs a nonzero observed
+# total, while efficiencies and correlation also depend on variation. Check
+# these requirements before calling the shared formulas to avoid undefined
+# intermediate values masquerading as scores after normalization.
+cv_validation_metrics <- function(sim, obs) {
+  keep <- is.finite(sim) & is.finite(obs)
+  sim <- sim[keep]
+  obs <- obs[keep]
+  n <- length(obs)
+  values <- c(nnse = NA_real_, npbias = NA_real_, nkge = NA_real_, R2 = NA_real_)
+  reasons <- setNames(rep(NA_character_, length(values)), names(values))
+  if (!n) {
+    reasons[] <- "no finite observation/simulation pairs"
+    return(list(values = values, reasons = reasons, count = n))
   }
 
-  # 1. All Daily
-  m_all <- t(vapply(folds, function(f) {
-    sub <- cv_val[cv_val$fold == f, , drop = FALSE]
-    cv_four_metrics(sub$sim_flow_cfs, sub$flow_cfs)
-  }, numeric(4L)))
-  cv_all <- make_rows(folds, m_all, "All Daily")
+  obs_total <- sum(obs)
+  if (obs_total == 0) {
+    reasons["npbias"] <- "observed total is zero"
+  } else {
+    values["npbias"] <- 1 - abs(pbias(sim, obs)) / 100
+  }
 
-  # 2. Monthly Binned
-  m_mth <- t(vapply(folds, function(f) {
-    sub <- cv_val[cv_val$fold == f, , drop = FALSE]
-    acc <- numeric(4L)
-    for (m in seq_len(12L)) {
-      sm <- sub[sub$month == m, , drop = FALSE]
-      acc <- acc + cv_four_metrics(sm$sim_flow_cfs, sm$flow_cfs)
+  # Percent bias can be reported for a single pair. The other metrics need at
+  # least two pairs, and constant simulated flow rules out correlation and KGE
+  # while still allowing NSE if the observations vary.
+  if (n < 2L) {
+    reasons[c("nnse", "nkge", "R2")] <- "requires at least two pairs"
+  } else {
+    obs_constant <- all(obs == obs[1L])
+    sim_constant <- all(sim == sim[1L])
+    if (obs_constant) {
+      reasons["nnse"] <- "observations have zero variance"
+    } else {
+      nse <- NSE(sim, obs)
+      if (is.finite(nse)) values["nnse"] <- 1 / (2 - nse)
     }
-    acc / 12
-  }, numeric(4L)))
-  cv_mth <- make_rows(folds, m_mth, "Monthly Binned")
-
-  # 3. Seasonal Volume Apr-Sep
-  m_apr <- t(vapply(folds, function(f) {
-    sub <- seasonal_volumes_by_year(cv_val[cv_val$fold == f, , drop = FALSE], 4:9)
-    cv_four_metrics(sub$sim_volume, sub$volume)
-  }, numeric(4L)))
-  cv_apr <- make_rows(folds, m_apr, "Seasonal Volume\n Apr-Sep")
-
-  # 4. Seasonal Volume Jan-Jul
-  m_jan <- t(vapply(folds, function(f) {
-    sub <- seasonal_volumes_by_year(cv_val[cv_val$fold == f, , drop = FALSE], 1:7)
-    cv_four_metrics(sub$sim_volume, sub$volume)
-  }, numeric(4L)))
-  cv_jan <- make_rows(folds, m_jan, "Seasonal Volume\n Jan-Jul")
-
-  # 5. Q > 95th percentile high flows
-  cv_q95 <- tryCatch(
-    {
-      q95_df <- as.data.frame(cv_95th_best, stringsAsFactors = FALSE)
-      q95_val <- q95_df[q95_df$period == "valid", , drop = FALSE]
-      q_folds <- sort(unique(q95_val$fold))
-      if (length(q_folds) == 0L) {
-        NULL
+    if (obs_constant || sim_constant) {
+      reasons[c("nkge", "R2")] <- if (obs_constant) {
+        "observations have zero variance"
       } else {
-        m_q95 <- t(vapply(q_folds, function(f) {
-          sub <- q95_val[q95_val$fold == f, , drop = FALSE]
-          cv_four_metrics(sub$sim_flow_cfs, sub$flow_cfs)
-        }, numeric(4L)))
-        make_rows(
-          q_folds, m_q95,
-          paste("Q>.95 Highflows\n", if (isTRUE(logic_inst)) "Instantaneous" else "Daily")
-        )
+        "simulated values have zero variance"
       }
-    },
-    error = function(e) NULL
-  )
+    } else {
+      values["R2"] <- rPearson(sim, obs)^2
+      if (obs_total == 0) {
+        reasons["nkge"] <- "observed mean is zero"
+      } else {
+        kge <- KGE(sim, obs)
+        if (is.finite(kge)) values["nkge"] <- 1 / (2 - kge)
+      }
+    }
+  }
 
-  rbind_dfs(list(cv_all, cv_mth, cv_apr, cv_jan, cv_q95))
+  unavailable <- !is.finite(values)
+  reasons[unavailable & is.na(reasons)] <- "calculation produced a nonfinite value"
+  values[unavailable] <- NA_real_
+  list(values = values, reasons = reasons, count = n)
+}
+
+# Report the mean of the 12 monthly scores separately for each metric. A
+# missing monthly score makes that annual average unavailable for the metric.
+cv_validation_monthly <- function(daily) {
+  monthly <- lapply(seq_len(12L), function(month) {
+    rows <- which(daily$month == month)
+    cv_validation_metrics(daily$sim_flow_cfs[rows], daily$flow_cfs[rows])
+  })
+  values <- do.call(cbind, lapply(monthly, `[[`, "values"))
+  reasons <- do.call(cbind, lapply(monthly, `[[`, "reasons"))
+  counts <- vapply(monthly, `[[`, integer(1L), "count")
+  first_missing <- apply(is.na(values), 1L, function(missing) match(TRUE, missing))
+  detail <- vapply(seq_along(first_missing), function(i) {
+    month <- first_missing[i]
+    if (is.na(month)) return(NA_character_)
+    paste0(month.abb[month], " (", counts[month], " usable pairs): ", reasons[i, month])
+  }, character(1L))
+  list(values = rowMeans(values), reasons = detail, count = sum(counts))
+}
+
+# Return every validation metric/category for each retained fold. The high-flow
+# table can be empty or lack some folds. Basin and fold labels identify gaps
+# in warnings, and q95_reason explains an unavailable basin-level threshold.
+compute_cv_performance <- function(cv_daily_best, cv_95th_best, logic_inst, basin,
+                                   q95_reason = NULL) {
+  cv_df <- as.data.frame(cv_daily_best, stringsAsFactors = FALSE)
+  cv_95th_best <- as.data.frame(cv_95th_best, stringsAsFactors = FALSE)
+  cv_val <- cv_df[which(cv_df$period == "valid"), , drop = FALSE]
+  folds <- sort(unique(cv_df$fold))
+  q95_label <- paste("Q>.95 Highflows\n", if (isTRUE(logic_inst)) "Instantaneous" else "Daily")
+  if (nrow(cv_95th_best) && !all(c("period", "fold", "flow_cfs", "sim_flow_cfs") %in%
+                                names(cv_95th_best))) {
+    stop("Expected fold, period and flow pairs in the Q95 validation table", call. = FALSE)
+  }
+
+  report_rows <- function(result, fold, temporal, units = "pairs") {
+    unavailable <- which(is.na(result$values))
+    for (i in unavailable) {
+      # Print warnings as they occur so Rscript reports the affected metrics
+      # even when many folds have unavailable values in one invocation.
+      warning("Basin ", basin, ", fold ", fold, ", metric ", names(result$values)[i],
+              " (", gsub("[[:space:]]+", " ", temporal), "): ", result$count, " usable ", units,
+              "; ", result$reasons[i], call. = FALSE, immediate. = TRUE)
+    }
+    data.frame(fold = fold, metric = names(result$values), value = unname(result$values),
+               type = "CV \n run", temporal = temporal, stringsAsFactors = FALSE)
+  }
+
+  by_fold <- lapply(folds, function(fold) {
+    daily <- cv_val[which(cv_val$fold == fold), , drop = FALSE]
+    # Keep missing samples in seasonal totals so an incomplete observation
+    # record does not get treated as a smaller, comparable seasonal volume.
+    daily$flow_cfs[!is.finite(daily$flow_cfs)] <- NA_real_
+    daily$sim_flow_cfs[!is.finite(daily$sim_flow_cfs)] <- NA_real_
+    apr <- seasonal_volumes_by_year(daily, 4:9)
+    jan <- seasonal_volumes_by_year(daily, 1:7)
+    high <- cv_95th_best[which(cv_95th_best$period == "valid" & cv_95th_best$fold == fold), ,
+                        drop = FALSE]
+    q95 <- cv_validation_metrics(high$sim_flow_cfs, high$flow_cfs)
+    if (!is.null(q95_reason) && q95$count == 0L) q95$reasons[] <- q95_reason
+
+    rbind(
+      report_rows(cv_validation_metrics(daily$sim_flow_cfs, daily$flow_cfs), fold, "All Daily"),
+      report_rows(cv_validation_monthly(daily), fold, "Monthly Binned"),
+      report_rows(cv_validation_metrics(apr$sim_volume, apr$volume), fold,
+                  "Seasonal Volume\n Apr-Sep", "annual volume pairs"),
+      report_rows(cv_validation_metrics(jan$sim_volume, jan$volume), fold,
+                  "Seasonal Volume\n Jan-Jul", "annual volume pairs"),
+      report_rows(q95, fold, q95_label)
+    )
+  })
+  rbind_dfs(by_fold)
 }

@@ -21,8 +21,8 @@ si_WCHW1-1,WCHW1-1,1,5000
 adc_a_WCHW1-1,WCHW1-1,0,0.25
 adc_b_WCHW1-1,WCHW1-1,0.05,50
 adc_c_WCHW1-1,WCHW1-1,0.5,50
-unit_shape_WCHW1-1,WCHW1-1,1.01,3.3
-unit_toc_adj_WCHW1-1,WCHW1-1,0.75,1.25
+unit_shape_WCHW1,WCHW1,1.01,3.3
+unit_toc_adj_WCHW1,WCHW1,0.75,1.25
 uztwm_WCHW1-2,WCHW1-2,25,78.5
 uzfwm_WCHW1-2,WCHW1-2,10,57.5
 lztwm_WCHW1-2,WCHW1-2,10,259.75
@@ -45,8 +45,6 @@ si_WCHW1-2,WCHW1-2,1,5000
 adc_a_WCHW1-2,WCHW1-2,0,0.25
 adc_b_WCHW1-2,WCHW1-2,0.05,50
 adc_c_WCHW1-2,WCHW1-2,0.5,50
-unit_shape_WCHW1-2,WCHW1-2,1.01,3.3
-unit_toc_adj_WCHW1-2,WCHW1-2,0.75,1.25
 map_scale_WCHW1,WCHW1,0.5,1.5
 map_p_redist_WCHW1,WCHW1,0,0.5
 map_std_WCHW1,WCHW1,0.1,20

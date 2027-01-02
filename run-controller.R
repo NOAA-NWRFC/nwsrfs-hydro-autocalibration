@@ -3,30 +3,42 @@
 # Written by Cameron Bracken and Geoffrey Walters (2025-2026)
 # Please see the LICENSE file for license information
 
-# Resolve repository root relative to this script so it can run from any working directory.
+# Calibrate one basin for the period of record or a cross-validation fold.
+# Resolve the command-line settings, initialize the model at parameter
+# midpoints, and prepare the observations used to score candidates. Run EDDS
+# against that baseline, then publish the winner and its calibration reports
+# together under the basin directory.
+
+# Script paths and shared helpers ----------------------------------------------
+
+# Resolve helper paths relative to the script so the controller and worker
+# processes can find the same modules from a different working directory.
 .script_dir <- local({
   args <- commandArgs(trailingOnly = FALSE)
   file_arg <- grep("^--file=", args, value = TRUE)
   if (length(file_arg) > 0L) {
     normalizePath(dirname(sub("^--file=", "", file_arg[1L])), winslash = "/", mustWork = FALSE)
   } else {
+    # Interactive use from the repository root has no Rscript --file argument.
     normalizePath(getwd(), winslash = "/", mustWork = FALSE)
   }
 })
 R_DIR <- file.path(.script_dir, "R")
 
+# Load the helpers for input validation, model setup, optimization and reports.
+# The objective registry maps the CLI name to the function used for scoring.
 source(file.path(R_DIR, "cli.R"))
+source(file.path(R_DIR, "inputs.R"))
+source(file.path(R_DIR, "parameters.R"))
+source(file.path(R_DIR, "run_settings.R"))
+source(file.path(R_DIR, "model_run.R"))
 source(file.path(R_DIR, "cluster.R"))
 source(file.path(R_DIR, "metrics.R"))
-source(file.path(R_DIR, "wrappers.R"))
+source(file.path(R_DIR, "optimizer.R"))
 source(file.path(R_DIR, "plots.R"))
 obj_funs <- load_obj_funs(R_DIR)
 
-##############################################################################
-# !!To ensure correct parameter/forcings/upstream flow get mapped correctly to
-# intended zone/process. The default or optimal parameter file, forcing list, and
-# upstream flow list MUST be alphabetized by zone or basin names prior to calling
-# wrappers.R or nwsrfsr functions.
+# Command-line options ---------------------------------------------------------
 
 cli_spec <- list(
   list(name = "por", long = "--por", short = "-p", flag = TRUE,
@@ -42,11 +54,15 @@ cli_spec <- list(
   list(name = "objfun", long = "--objfun", short = "-o", type = "character", default = "nselognse_NULL",
        help = "Objective function name"),
   list(name = "cvfold", long = "--cvfold", short = "-c", type = "integer", default = NA_integer_,
-       help = "CV fold to run (integer 1-4)"),
+       help = "CV fold to run (positive integer)"),
   list(name = "num_cores", long = "--num_cores", short = "-n", type = "character", default = "FULL",
        help = "Number of cores to allocate for run, FULL uses all available cores - 2"),
   list(name = "iterations", long = "--iterations", short = "-i", type = "integer", default = NA_integer_,
        help = "Override optimizer iteration count (for smoke tests only; not a usable calibration)"),
+  list(name = "shift_sf", long = "--shift_sf", flag = TRUE,
+       help = "Shift local unit hydrograph flow by one model timestep"),
+  list(name = "forcing_adj", long = "--forcing_adj", type = "character", default = "all",
+       help = "Monthly forcing adjustments: all, none, or a comma-separated subset of map, mat, pet, ptps"),
   list(name = "seed", long = "--seed", short = "-s", type = "integer", default = NA_integer_,
        help = "Integer RNG seed for reproducible runs (default: random integer logged in run_settings.txt)")
 )
@@ -61,16 +77,22 @@ obj_fun <- args$objfun
 optimizer <- "edds"
 overwrite <- args$overwrite
 lite <- args$lite
-dt_hours <- 6L
+
+# Resolve flow timing and monthly forcing choices once. Both the baseline
+# and its saved settings use these values so postprocessing can replay them.
+shift_sf <- normalize_shift_sf(args$shift_sf)
+forcing_adj <- normalize_forcing_adj(args$forcing_adj)
 
 if (is.na(output_dir) || !nzchar(output_dir)) stop("--dir is required, exiting", call. = FALSE)
 if (is.na(basin) || !nzchar(basin)) stop("--basin is required, exiting", call. = FALSE)
 
-# NA means use the standard count, 5000, or 2500 with --lite
+# An explicit iteration count takes priority over the full and lite defaults.
 t_iter <- args$iterations
 if (!is.na(t_iter) && t_iter < 1L) stop("iterations must be a positive integer, exiting", call. = FALSE)
 if (is.na(t_iter)) t_iter <- if (lite) 2500L else 5000L
 
+# Always resolve a seed and record it in the run header. This makes a run
+# reproducible with the same inputs, options and worker count.
 seed <- args$seed
 if (is.na(seed)) {
   seed <- sample.int(.Machine$integer.max, 1L)
@@ -79,6 +101,7 @@ seed <- as.integer(seed)
 
 n_cores <- resolve_num_cores(args$num_cores)
 
+# Check that the requested basin and objective exist before creating a stage.
 basin_dir <- file.path(output_dir, basin)
 if (!dir.exists(basin_dir)) {
   stop(basin_dir, " does not exist, exiting", call. = FALSE)
@@ -88,30 +111,12 @@ if (is.null(obj_funs[[paste0(obj_fun, "_obj")]])) {
   stop("objective function argument chosen does not exist, exiting", call. = FALSE)
 }
 
-inst_flow_file <- file.path(basin_dir, paste0("flow_instantaneous_", basin, ".csv"))
-logic_inst <- file.exists(inst_flow_file)
-if (!grepl("_NULL$", obj_fun) && !logic_inst) {
-  stop("cannot use instantaneous flow in objective function if data does not exist, exiting", call. = FALSE)
-}
-
-# If a fold was specified do CV unless --por was also specified (then ignore CV)
+# A fold selects cross-validation unless --por explicitly takes precedence.
+# Without a fold the default is to score across the period of record.
 cv <- !(is.na(fold) || por)
 if (is.na(fold)) por <- TRUE
 
-# Resolve CV validation forcing file explicitly (avoid relying on loop variables)
-cv_forcing_file <- NULL
-if (cv) {
-  cv_candidates <- sort(list.files(
-    basin_dir,
-    pattern = paste0("^forcing_validation_cv_", fold, "_.*\\.csv$"),
-    full.names = TRUE
-  ))
-  if (length(cv_candidates) == 0L) {
-    stop("fold cv_", fold, " does not exist, exiting", call. = FALSE)
-  }
-  cv_forcing_file <- cv_candidates[1L]
-}
-
+# Print the resolved options now and reuse the same header in run_settings.txt.
 settings_message <- paste0(
   "Basin: ", basin, "\n",
   "Input Directory: ", output_dir, "\n",
@@ -124,116 +129,15 @@ settings_message <- paste0(
   if (cv) paste0("CV fold: ", fold, "\n") else "Period of Record Run: TRUE\n"
 )
 message("")
-message(settings_message)
+message(
+  settings_message,
+  "Shift SF: ", shift_sf, "\n",
+  "Forcing Adjustments: ", forcing_adj, "\n"
+)
 
-#######################################################################
-#################### Input Setup
-#######################################################################
+# Results directory selection --------------------------------------------------
 
-default_pars <- read_csv_df(file.path(basin_dir, "pars_default.csv"))
-default_pars <- default_pars[order(default_pars$zone, default_pars$name), , drop = FALSE]
-rownames(default_pars) <- NULL
-zones <- sort(grep("-", as.character(unique(default_pars$zone)), fixed = TRUE, value = TRUE))
-n_zones <- length(zones)
-if (n_zones == 0L) zones <- paste0(basin, "-1")
-
-cu_zones <- sort(grep("-CU", zones, fixed = TRUE, value = TRUE))
-n_cu_zones <- length(cu_zones)
-cu <- n_cu_zones > 0L
-
-limits <- read_csv_df(file.path(basin_dir, "pars_limits.csv"))
-lower <- stats::setNames(limits$lower, limits$name)
-upper <- stats::setNames(limits$upper, limits$name)
-
-forcing_raw <- lapply(zones, function(z) {
-  read_csv_df(file.path(basin_dir, paste0("forcing_por_", z, ".csv")))
-})
-names(forcing_raw) <- zones
-
-# Canonical date grids from first forcing zone
-f1_df <- forcing_raw[[1L]]
-inst_grid <- f1_df[, c("year", "month", "day", "hour"), drop = FALSE]
-f1_day_keys <- make_date_key(f1_df, c("year", "month", "day"))
-first_day_idx <- match(unique(f1_day_keys), f1_day_keys)
-daily_grid <- f1_df[first_day_idx, c("year", "month", "day"), drop = FALSE]
-rownames(daily_grid) <- NULL
-
-# Daily observed flow
-obs_daily <- read_csv_df(file.path(basin_dir, paste0("flow_daily_", basin, ".csv")))
-if ("Source" %in% names(obs_daily)) obs_daily$Source <- NULL
-obs_daily <- merge_by_date(obs_daily, daily_grid, by = c("year", "month", "day"), all.y = TRUE)
-
-# Instantaneous observed flow (if present)
-if (logic_inst) {
-  obs_inst <- read_csv_df(inst_flow_file)
-  if ("Source" %in% names(obs_inst)) obs_inst$Source <- NULL
-  obs_inst <- merge_by_date(obs_inst, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
-} else {
-  obs_inst <- NULL
-}
-
-# Upstream flow data to route down (if present)
-upflow_files <- sort(list.files(basin_dir, pattern = "^upflow_.*\\.csv$", full.names = TRUE))
-n_upstream <- length(upflow_files)
-upflow <- NULL
-if (n_upstream > 0L) {
-  upstream_lids <- sub("\\.csv$", "", sub("^upflow_", "", basename(upflow_files)))
-  upflow <- vector("list", n_upstream)
-  names(upflow) <- upstream_lids
-  for (u in seq_len(n_upstream)) {
-    uf <- read_csv_df(upflow_files[u])
-    uf <- merge_by_date(uf, inst_grid, by = c("year", "month", "day", "hour"), all.y = TRUE)
-    uf$flow_cfs <- fill_na_locf(uf$flow_cfs, max_fill = 4L)
-    upflow[[upstream_lids[u]]] <- uf
-  }
-}
-
-# For cross-validation, mask observations inside the validation fold to NA
-if (cv) {
-  fold_df <- read_csv_df(cv_forcing_file)
-  if (!is.null(obs_inst)) {
-    fold_inst_keys <- unique(make_date_key(fold_df, c("year", "month", "day", "hour")))
-    in_fold_inst <- make_date_key(obs_inst, c("year", "month", "day", "hour")) %in% fold_inst_keys
-    obs_inst$flow_cfs[in_fold_inst] <- NA_real_
-  }
-  fold_daily_keys <- unique(make_date_key(fold_df, c("year", "month", "day")))
-  in_fold_daily <- make_date_key(obs_daily, c("year", "month", "day")) %in% fold_daily_keys
-  obs_daily$flow_cfs[in_fold_daily] <- NA_real_
-}
-
-# If no zones, run is a routing reach only; revert dummy zone back to NULL
-if (n_zones == 0L) {
-  zones <- NULL
-}
-
-# Verify post-warmup observed flow exists in the calibration period for active components
-warmup_daily <- 365L
-warmup_inst <- as.integer(365L * (24L / dt_hours))
-if (!grepl("_NULL$", obj_fun)) {
-  post_inst <- if (!is.null(obs_inst) && nrow(obs_inst) > warmup_inst) {
-    obs_inst$flow_cfs[-seq_len(warmup_inst)]
-  } else {
-    numeric(0L)
-  }
-  if (sum(!is.na(post_inst)) <= 1L) {
-    stop("There is no observed instantaneous flow data within post-warmup calibration period, exiting", call. = FALSE)
-  }
-}
-if (!grepl("^NULL_", obj_fun)) {
-  post_daily <- if (nrow(obs_daily) > warmup_daily) {
-    obs_daily$flow_cfs[-seq_len(warmup_daily)]
-  } else {
-    numeric(0L)
-  }
-  if (sum(!is.na(post_daily)) <= 1L) {
-    stop("There is no observed daily flow data within post-warmup calibration period, exiting", call. = FALSE)
-  }
-}
-
-##########################################################################
-#################### Determine Run Directory
-##########################################################################
-
+# Keep separate numbering for period-of-record runs and for each CV fold.
 results_dir_prefix <- "results"
 if (cv) results_dir_prefix <- paste0(results_dir_prefix, "_cv_", fold)
 if (por) results_dir_prefix <- paste0(results_dir_prefix, "_por")
@@ -243,6 +147,8 @@ plot_dir <- "plots"
 results_dirs <- list.files(basin_dir, pattern = paste0("^", results_dir_prefix, "_"))
 results_dir <- ""
 postfix_i <- 0L
+# Choose the first unused suffix. --overwrite targets _01 in the selected
+# series. The target is only a path at this point; publication happens later.
 while (!nzchar(results_dir)) {
   postfix_i <- postfix_i + 1L
   postfix <- sprintf("_%02d", postfix_i)
@@ -252,46 +158,77 @@ while (!nzchar(results_dir)) {
 
 target_path <- file.path(basin_dir, results_dir)
 
-##########################################################################
-#################### Autocalb Run Function Start
-##########################################################################
+# Calibration and publication -------------------------------------------------
 
-# Run calibration with the basin inputs and settings prepared above.
-# Write results to a temporary directory, then publish them after checking
-# that all required files exist and are nonempty. Clean up the temporary
-# directory on exit, including if the run fails.
+# Run one calibration using the options resolved above. The function owns the
+# temporary directory and publishes it after the required outputs are complete.
 run_calibration <- function() {
- 
-  ####Directory Setup####
-   output_path <- tempfile(paste0(".tmp_", results_dir, "_"), basin_dir)
+  # Stage underneath the basin so the model can open it by name and the
+  # finished directory can be renamed into place under the same parent.
+  output_path <- tempfile(paste0(".tmp_", results_dir, "_"), basin_dir)
   if (!dir.create(output_path)) stop("Cannot create staging directory: ", output_path)
+  # Register cleanup immediately so any later error only removes this stage.
   on.exit(unlink(output_path, recursive = TRUE, expand = FALSE), add = TRUE)
   plot_path <- file.path(output_path, plot_dir)
   if (!dir.create(plot_path)) stop("Cannot create plot directory: ", plot_path)
   cat("Outputting results to:", target_path, "\n")
 
-  # Export chosen objective function source
-  dput(obj_funs[[paste0(obj_fun, "_obj")]], file = file.path(output_path, "objfun_code.R"))
+  # Baseline and objective preflight
 
-  ####Optimization####
-  
+  # The mapping joins bounds to the full parameter table and records which
+  # entries are fixed, optimized or inherited. The initializer writes the
+  # midpoint CSV in the stage and opens the baseline outside the DDS budget.
   ptm <- proc.time()
+  mapping <- build_parameter_map(read_csv_df(file.path(basin_dir, "pars_default.csv")),
+                                 read_csv_df(file.path(basin_dir, "pars_limits.csv")))
+  model <- initialize_model_run(basin_dir, output_path, mapping, shift_sf, forcing_adj)
+  # Use the mapping returned by initialization. Disabled forcing adjustments
+  # have neutral values in the export table and are excluded from the bounds.
+  mapping <- model$mapping
+  limits <- mapping$limits
+  if (!nrow(limits)) stop("Basin ", basin, " has no parameters to optimize", call. = FALSE)
 
-  out <- run_controller_edds(
-    lower = lower, upper = upper, basin = basin, dt_hours = dt_hours,
-    default_pars = default_pars, obs_daily = obs_daily, obs_inst = obs_inst,
-    forcing = forcing_raw, upflow = upflow, obj_fun = obj_fun,
-    n_zones = n_zones, cu_zones = cu_zones, n_cores = n_cores,
-    lite = lite, t_iter = t_iter, seed = seed,
-    r_dir = R_DIR, obj_funs_env = obj_funs
-  )
+  # Clean and align the observations once, withhold the CV fold if applicable,
+  # and exclude warmup from scoring. The complete baseline remains available
+  # for every candidate so the model runs continuously across fold boundaries.
+  ctx <- prepare_candidate_context(model, basin_dir, obj_fun, obj_funs,
+                                   fold = if (cv) fold else NULL)
+  # Record the inferred timestep, active components and effective adjustments
+  # alongside the requested settings that replay will read later.
+  run_settings <- run_settings_from_run(model$run, obj_fun, shift_sf, forcing_adj)
 
+  # Probe the objective on the already masked calibration rows using mock
+  # simulated flows. This catches objective filters that leave no usable
+  # observations before worker startup and consumes no candidate evaluations.
+  test_daily <- ctx$daily$template
+  test_inst <- ctx$instantaneous$template
+  test_daily$sim_flow_cfs <- test_daily$flow_cfs + 1
+  if (!is.null(test_inst)) test_inst$sim_flow_cfs <- test_inst$flow_cfs + 1
+  tryCatch(validate_objective_score(ctx$objective(test_daily, test_inst)), error = function(e) {
+    stop("Objective Function had the following error, exiting: ", conditionMessage(e), call. = FALSE)
+  })
+  # Save the objective definition with the run so the score can be audited.
+  dput(ctx$objective, file = file.path(output_path, "objfun_code.R"))
+
+  # Keep the search bounds in mapping order. Candidate positions refer to
+  # this order when the evaluator builds parameter updates.
+  bounds <- data.frame(name = limits$name, min = limits$lower, max = limits$upper)
+
+  # Search and winner checks
+
+  # EDDS shares the prepared context with workers and scores candidate updates
+  # against the baseline. The returned traces track the incumbent and the
+  # rejection counts include failed trials across the parallel chains.
+  out <- ep_dds(ctx, bounds, t_iter = t_iter, n_cores = n_cores, seed = seed, r_dir = R_DIR)
+
+  # Require a finite winning score before generating reports.
   validate_objective_score(out$f_best)
   p_optimal <- out$p_best
   f_trace <- out$f_trace
   p_trace <- out$p_trace
 
-  # Verify workers had distinct RNG streams within every outer check-in
+  # Check for reused RNG streams within a parallel round. Workers in the same
+  # round should explore independently even when they start from the same best.
   for (iter_lbl in names(out$seeds)) {
     iter_seeds <- vapply(out$seeds[[iter_lbl]], function(s) paste(s, collapse = ","), character(1L))
     if (length(unique(iter_seeds)) != length(iter_seeds)) {
@@ -299,34 +236,29 @@ run_calibration <- function() {
     }
   }
 
-  ####Create Output Plots####
-  
+  # Plot the objective and parameter traces recorded by EDDS. Number the
+  # objective trace by row for the plot and matching CSV.
   f_trace$iter <- seq_len(nrow(f_trace))
   plot_objfun_trace(f_trace, file.path(plot_path, "objfun_trace.pdf"))
   plot_param_trajectories(p_trace, file.path(plot_path, "trajectories_best.pdf"))
 
-  ####Write Output Files####
-  
-  optimal_pars <- update_params(p_optimal, names(lower), default_pars)
-  if (cu) {
-    zone1_name <- names(forcing_raw)[1L]
-    optimal_pars <- update_cu_params(optimal_pars, zone1_name, cu_zones)
-  }
+  # Winner export and calibration summary
+
+  # Rebuild the complete winner table with stable parameter IDs, including
+  # fixed and inherited values. It replaces the staged midpoint CSV and
+  # becomes the input for postprocess.R.
+  optimal_pars <- parameter_table(mapping, p_optimal)
   optimal_pars <- optimal_pars[order(optimal_pars$zone, optimal_pars$name), , drop = FALSE]
-  rownames(optimal_pars) <- NULL
+  # Regenerate the winning daily flows using the same evaluator and calibration
+  # mask used during the search so the summary uses the same eligible period.
+  optimal_sim_daily <- evaluate_candidate(p_optimal, ctx, return_flow = TRUE)
 
-  optimal_sim_daily <- model_wrapper(
-    p = p_optimal, p_names = names(lower), dt_hours = dt_hours,
-    default_pars = optimal_pars, obs_daily = obs_daily, obs_inst = obs_inst,
-    forcing_raw = forcing_raw, upflow = upflow, obj_fun = obj_fun,
-    n_zones = n_zones, cu_zones = cu_zones, return_flow = TRUE,
-    obj_funs_env = obj_funs
-  )
-
-  utils::write.csv(optimal_pars, file = file.path(output_path, "pars_optimal.csv"), row.names = FALSE, quote = FALSE)
+  write_csv_df(optimal_pars, file.path(output_path, "pars_optimal.csv"))
   utils::write.csv(f_trace, file = file.path(output_path, "objfun_trace.csv"), row.names = FALSE, quote = FALSE)
   utils::write.csv(p_trace, file = file.path(output_path, "pars_trace.csv"), row.names = FALSE, quote = FALSE)
 
+  # Daily metrics are optional. An instantaneous objective can have enough
+  # data to calibrate even when there are fewer than two finite daily pairs.
   daily_pairs <- daily_diagnostic_pairs(optimal_sim_daily)
   daily_stats <- if (nrow(daily_pairs) >= 2L) {
     utils::capture.output(print(gof(daily_pairs$sim_flow_cfs, daily_pairs$flow_cfs)))
@@ -340,6 +272,8 @@ run_calibration <- function() {
   sec <- round(end - hr * 3600 - min * 60)
   settings_message <- paste0(settings_message, "Run Time: ", round(end / 60, 1), "min\n")
 
+  # The summary lists the optimized dimensions. The full parameter CSV also
+  # contains the values needed to run the model outside the optimizer.
   opt_table <- data.frame(
     parameter = names(p_optimal),
     value = unname(p_optimal),
@@ -347,26 +281,29 @@ run_calibration <- function() {
   )
   opt_table_sorted <- opt_table[order(opt_table$parameter), , drop = FALSE]
 
-  # Write run_summary.txt safely (guaranteed sink close on error/Windows)
+  # Scope the summary's output redirection so it is restored even if writing
+  # fails. Log candidate rejection reasons alongside the winner's statistics.
   local({
     sink(file.path(output_path, "run_summary.txt"))
     on.exit(sink(), add = TRUE)
     cat("Objective Function Score:", as.character(round(utils::tail(f_trace$obj_fun, n = 1L), 3)))
-    cat("\n\n--STATISTICS--\n")
+    cat("\n\n--CANDIDATE REJECTIONS--\n")
+    cat("Rejected candidate attempts:", sum(out$rejections), "\n")
+    for (reason in names(out$rejections)) {
+      cat(sprintf("%s: %d\n", reason, out$rejections[[reason]]))
+    }
+    cat("\n--STATISTICS--\n")
     cat(daily_stats, sep = "\n")
     cat("\n--OPTIMAL PARAMETERS--\n")
     print(opt_table_sorted, row.names = FALSE)
   })
 
-  # Write run_settings.txt safely
-  cat(settings_message, file = file.path(output_path, "run_settings.txt"))
-  local({
-    sink(file.path(output_path, "run_settings.txt"), append = TRUE)
-    on.exit(sink(), add = TRUE)
-    cat("\n--PARAMETER LIMITS--\n")
-    print(as.matrix(limits[order(limits$zone, limits$name), , drop = FALSE]))
-  })
+  # Save the run metadata and the bounds that actually took part in the search.
+  write_run_settings(file.path(output_path, "run_settings.txt"), run_settings,
+                     header = settings_message, limits = mapping$reported_limits)
 
+  # Check the staged inventory before publication. A plot or table that was
+  # never written or ended up empty should stop the whole run from publishing.
   required <- c(
     "objfun_code.R", "pars_optimal.csv", "objfun_trace.csv", "pars_trace.csv",
     "run_summary.txt", "run_settings.txt",
@@ -377,20 +314,14 @@ run_calibration <- function() {
   if (any(invalid)) {
     stop("Missing or empty calibration outputs: ", paste(required[invalid], collapse = ", "), call. = FALSE)
   }
+  # Publish by renaming the stage. For --overwrite, the helper backs up the
+  # previous results and attempts to restore them if publication fails.
   publish_results(output_path, target_path, overwrite)
 
-  ####Final Screen Output####
-  
+  # Print the winner and statistics after the directory has been published.
   print(opt_table, row.names = FALSE)
   cat(daily_stats, sep = "\n")
   cat(sprintf("Run took %d hr %d min %d sec\n", as.integer(hr), as.integer(min), as.integer(sec)))
 }
-##########################################################################
-#################### Autocalb Run Function End
-##########################################################################
 
-####Execute autocalb function.  
-#1) create run directories 
-#2) Optimize Parameters
-#3) Export results
 run_calibration()

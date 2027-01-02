@@ -1,4 +1,4 @@
-# Worker cluster construction, shared by the EDDS optimizer in R/wrappers.R and
+# Worker cluster construction, shared by the EDDS optimizer in R/optimizer.R and
 # the cross validation bootstrap in cv-plots.R.
 #
 # Written by Cameron Bracken and Geoffrey Walters (2025-2026)

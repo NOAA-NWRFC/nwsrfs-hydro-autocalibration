@@ -7,19 +7,19 @@ test_that("All CLI scripts work when invoked from outside the repository root", 
   dir.create(outside_wd, recursive = TRUE)
   on.exit(unlink(outside_wd, recursive = TRUE, force = TRUE), add = TRUE)
 
-  # test-parallel.R from outside repo root
-  r_par <- run_rscript(c(file.path(REPO_ROOT, "test-parallel.R"), "PSOCK"), wd = outside_wd)
+  # Parallel backend smoke test from outside the repository root
+  r_par <- run_rscript(c(file.path(REPO_ROOT, "tests", "test-parallel.R"), "PSOCK"), wd = outside_wd)
   expect_identical(r_par$status, 0L, paste(tail(r_par$output, 10), collapse = "\n"))
 
   # run-controller.R + postprocess.R from outside repo root
   runs_tmp <- file.path(outside_wd, "my runs")
-  copy_basin_inputs(REPO_ROOT, "1zone", "FSSO3", runs_tmp)
+  basin <- copy_basin_inputs(REPO_ROOT, "1zone", "FSSO3", runs_tmp)
 
   r_rc <- run_rscript(c(
     file.path(REPO_ROOT, "run-controller.R"),
     "--dir", runs_tmp, "--basin", "FSSO3", "--objfun", "kge_NULL",
     "--iterations", "5", "--num_cores", "2", "--seed", "55",
-    "--overwrite"
+    "--overwrite", "--shift_sf", "--forcing_adj", "pet"
   ), wd = outside_wd)
   expect_identical(r_rc$status, 0L, paste(tail(r_rc$output, 10), collapse = "\n"))
 
@@ -28,7 +28,13 @@ test_that("All CLI scripts work when invoked from outside the repository root", 
     "--dir", runs_tmp, "--basins", "FSSO3"
   ), wd = outside_wd)
   expect_identical(r_pp$status, 0L, paste(tail(r_pp$output, 10), collapse = "\n"))
-  expect_true(file.size(file.path(runs_tmp, "FSSO3", "results_por_01", "optimal_daily.csv")) > 0)
+  # Check the saved replay settings and CSVs through the same script-relative
+  # entry point used when launching from a separate working directory.
+  run <- expect_postprocessed_outlet(basin, "results_por_01", TRUE, "pet")
+  expect_identical(run$dt_hours, 6L)
+  result_dir <- file.path(basin, "results_por_01")
+  expect_identical(list.files(result_dir, pattern = "^uh_"), "uh_6hr_FSSO3-1.csv")
+  expect_true(file.size(file.path(result_dir, "plots", "monthly.pdf")) > 500)
 })
 
 test_that("R/plots.R renders all 7 plots using pure base R (no external plotting packages)", {
