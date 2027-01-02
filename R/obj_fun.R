@@ -1,11 +1,8 @@
-# Written by Cameron Bracken and Geoffrey Walters (2025)
+# Written by Cameron Bracken and Geoffrey Walters (2025-2026)
 # Please see the LICENSE file for license information
-
-box::use(
-  stats[quantile],
-  dplyr[filter],
-  ./metrics[NSE, pbias, rPearson, KGE, KGElf, KGEnp]
-)
+#
+# Sourced into an isolated environment alongside R/metrics.R by load_obj_funs().
+# Pure base R (no dplyr or box dependency).
 
 # Instructions for Creating Objective Functions in the Calibration Program
 #
@@ -13,7 +10,7 @@ box::use(
 # calibration (`run-controller.R`) program:
 #
 # !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-# DEVIATION FROM THESE NAMING CONVENTION MAY RESULT IN UNEXPECTED RESULTS
+# DEVIATION FROM THIS NAMING CONVENTION MAY RESULT IN UNEXPECTED RESULTS
 # !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 #
 # objective function naming convention is as follows:
@@ -51,8 +48,9 @@ box::use(
 # lognse_fun = Log Nash-Sutcliffe Efficiency
 # kge_fun = Kling-Gupta Efficiency (Kling et al. 2012)
 # kgelf_fun = Kling-Gupta Efficiency (Kling et al. 2012) - low flow focus
+# kgenp_fun = Non-parametric Kling-Gupta Efficiency (Pool et al. 2018)
 # npbias_fun = 1-abs(%bias)/100
-# r2_fun =  correlation correlation coefficient (r^2)
+# r2_fun = squared Pearson correlation coefficient (r^2)
 #
 # Examples of Objective Function Names:
 #
@@ -75,23 +73,23 @@ box::use(
 #
 #    nse_kge95th_obj
 #
-# 4. KGE for daily data and NPBIAS with a 1,000 cfs focus for instantaneous data
+# 5. KGE for daily data and NPBIAS with a 1,000 cfs focus for instantaneous data
 #    "q" specifies the use of a flow threshold.
 #
 #    kge_npbias1000q_obj
 #
-# 5. NPBias for daily data (May–July) and KGE with a 95th percentile focus for instantaneous data
+# 6. NPBias for daily data (May-July) and KGE with a 95th percentile focus for instantaneous data
 #    Months are specified with leading zeros and followed by "m".
 #    "th" specifies the use of percentiles.
 #
 #    npbias050607m_kge95th_obj
 #
-# 6. NSE for daily data (weighted 25%) and KGE for instantaneous data (weighted 75%)
+# 7. NSE for daily data (weighted 25%) and KGE for instantaneous data (weighted 75%)
 #    "W" specifies weighting as a fraction. Ensure that Daily W + Inst W = 1.
 #
 #    nse.25W_kge.75W_obj
 #
-# 7. Combined daily metrics: 0.2 NSE + 0.8 logNSE (weighted 40% overall)
+# 8. Combined daily metrics: 0.2 NSE + 0.8 logNSE (weighted 40% overall)
 #    and KGE for instantaneous data (weighted 60%)
 #    "w" specifies the weighting between daily metrics (as fractions).
 #    "W" specifies the weighting between daily and instantaneous data (as fractions).
@@ -114,142 +112,122 @@ box::use(
 #################### standard/example objective functions #####################
 ###############################################################################
 
-#' @export
 nselognse_NULL_obj <- function(results_daily, results_inst) {
-  return(nse_fun(results_daily) + lognse_fun(results_daily))
+  nse_fun(results_daily) + lognse_fun(results_daily)
 }
 
-#' @export
 nsenpbias_NULL_obj <- function(results_daily, results_inst) {
-  return(nse_fun(results_daily) + npbias_fun(results_daily))
+  nse_fun(results_daily) + npbias_fun(results_daily)
 }
 
-#' @export
 kge_NULL_obj <- function(results_daily, results_inst) {
-  return(kge_fun(results_daily))
+  kge_fun(results_daily)
 }
 
-#' @export
 NULL_nselognse_obj <- function(results_daily, results_inst) {
-  return(nse_fun(results_inst) + lognse_fun(results_inst))
+  nse_fun(results_inst) + lognse_fun(results_inst)
 }
 
-#' @export
 NULL_kge_obj <- function(results_daily, results_inst) {
-  return(kge_fun(results_inst))
+  kge_fun(results_inst)
 }
 
-#' @export
 lognse_nse_obj <- function(results_daily, results_inst) {
-  return(lognse_fun(results_daily) + nse_fun(results_inst))
+  lognse_fun(results_daily) + nse_fun(results_inst)
 }
 
-#' @export
 lognse_kge_obj <- function(results_daily, results_inst) {
-  return(lognse_fun(results_daily) + kge_fun(results_inst))
+  lognse_fun(results_daily) + kge_fun(results_inst)
 }
 
-#' @export
 lognse_r2_obj <- function(results_daily, results_inst) {
-  return(lognse_fun(results_daily) + r2_fun(results_inst))
+  lognse_fun(results_daily) + r2_fun(results_inst)
 }
 
-#' @export
 kgelf_kge_obj <- function(results_daily, results_inst) {
-  return(kgelf_fun(results_daily) + kge_fun(results_inst))
+  kgelf_fun(results_daily) + kge_fun(results_inst)
 }
 
-#' @export
 lognse_npbias95th_obj <- function(results_daily, results_inst) {
   daily_obj <- lognse_fun(results_daily)
 
   filter_th <- 0.95
-  inst_obj <- npbias_fun(results_inst |>
-    filter(quantile(flow_cfs, filter_th, na.rm = TRUE) < flow_cfs))
+  q_th <- stats::quantile(results_inst$flow_cfs, filter_th, na.rm = TRUE)
+  keep <- !is.na(results_inst$flow_cfs) & results_inst$flow_cfs > q_th
+  inst_obj <- npbias_fun(results_inst[keep, , drop = FALSE])
 
-  return(daily_obj + inst_obj)
+  daily_obj + inst_obj
 }
 
-#' @export
 kge_npbias2000q_obj <- function(results_daily, results_inst) {
   daily_obj <- kge_fun(results_daily)
 
-  filter_th <- 0.95
-  inst_obj <- npbias_fun(results_inst |>
-    filter(2000 < flow_cfs))
+  keep <- !is.na(results_inst$flow_cfs) & results_inst$flow_cfs > 2000
+  inst_obj <- npbias_fun(results_inst[keep, , drop = FALSE])
 
-  return(daily_obj + inst_obj)
+  daily_obj + inst_obj
 }
 
-#' @export
 npbias050607m_kge_obj <- function(results_daily, results_inst) {
-  filter_mths <- c(5, 6, 7)
-  daily_obj <- npbias_fun(results_daily |>
-    filter(month %in% filter_mths))
+  filter_mths <- c(5L, 6L, 7L)
+  keep <- !is.na(results_daily$month) & results_daily$month %in% filter_mths
+  daily_obj <- npbias_fun(results_daily[keep, , drop = FALSE])
 
   inst_obj <- kge_fun(results_inst)
 
-  return(daily_obj + inst_obj)
+  daily_obj + inst_obj
 }
 
-#' @export
 nse.25wlognse.75w_npbias99th_obj <- function(results_daily, results_inst) {
   daily_obj <- 0.25 * nse_fun(results_daily) +
     0.75 * lognse_fun(results_daily)
 
   filter_th <- 0.99
-  inst_obj <- npbias_fun(results_inst |>
-    filter(quantile(flow_cfs, filter_th, na.rm = TRUE) < flow_cfs))
+  q_th <- stats::quantile(results_inst$flow_cfs, filter_th, na.rm = TRUE)
+  keep <- !is.na(results_inst$flow_cfs) & results_inst$flow_cfs > q_th
+  inst_obj <- npbias_fun(results_inst[keep, , drop = FALSE])
 
-  return(daily_obj + inst_obj)
+  daily_obj + inst_obj
 }
 
-#' @export
 lognse.4W_nse1112010203m.6W_obj <- function(results_daily, results_inst) {
   daily_obj <- 0.4 * lognse_fun(results_daily)
 
-  filter_mths <- c(11, 12, 1, 2, 3)
-  inst_obj <- 0.6 * nse_fun(results_inst |>
-    filter(month %in% filter_mths))
+  filter_mths <- c(11L, 12L, 1L, 2L, 3L)
+  keep <- !is.na(results_inst$month) & results_inst$month %in% filter_mths
+  inst_obj <- 0.6 * nse_fun(results_inst[keep, , drop = FALSE])
 
-  return(daily_obj + inst_obj)
+  daily_obj + inst_obj
 }
 
 ###############################################################################
 ######## These are metric functions for use in the objective function #########
 ###############################################################################
 
-#' @export
 nse_fun <- function(result) {
-  with(result, NSE(sim_flow_cfs, flow_cfs)) * -100
+  NSE(result$sim_flow_cfs, result$flow_cfs) * -100
 }
 
-#' @export
 lognse_fun <- function(result) {
-  with(result, NSE(log(sim_flow_cfs + 1), log(flow_cfs + 1))) * -100
+  NSE(log(result$sim_flow_cfs + 1), log(result$flow_cfs + 1)) * -100
 }
 
-#' @export
 kge_fun <- function(result, s = c(1, 1, 1)) {
-  with(result, KGE(sim_flow_cfs, flow_cfs, method = "2012"), s = s) * -100
+  KGE(result$sim_flow_cfs, result$flow_cfs, s = s, method = "2012") * -100
 }
 
-#' @export
 kgelf_fun <- function(result, s = c(1, 1, 1)) {
-  with(result, KGElf(sim_flow_cfs, flow_cfs, method = "2012"), s = s) * -100
+  KGElf(result$sim_flow_cfs, result$flow_cfs, s = s, method = "2012") * -100
 }
 
-#' @export
 kgenp_fun <- function(result) {
-  with(result, KGEnp(sim_flow_cfs, flow_cfs)) * -100
+  KGEnp(result$sim_flow_cfs, result$flow_cfs) * -100
 }
 
-#' @export
 npbias_fun <- function(result) {
-  pbias_obj <- (1 - abs(with(result, pbias(sim_flow_cfs, flow_cfs))) / 100) * -100
+  (1 - abs(pbias(result$sim_flow_cfs, result$flow_cfs)) / 100) * -100
 }
 
-#' @export
 r2_fun <- function(result) {
-  with(result, rPearson(sim_flow_cfs, flow_cfs))^2 * -100
+  rPearson(result$sim_flow_cfs, result$flow_cfs)^2 * -100
 }

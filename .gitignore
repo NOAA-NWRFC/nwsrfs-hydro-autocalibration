@@ -10,6 +10,3 @@ runs/**/cv_plots/
 
 # Mac junk
 .DS_Store
-
-# leftover pixi environments
-.pixi/
