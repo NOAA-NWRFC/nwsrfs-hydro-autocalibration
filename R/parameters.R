@@ -183,9 +183,14 @@ parameter_table <- function(mapping, candidate = NULL) {
   table
 }
 
+# Positional update values in mapping$update_rows order for nwsrfsr::nwsrfs_eval().
+parameter_update_values <- function(mapping, candidate) {
+  unname(parameter_candidate_values(mapping, candidate)[mapping$update_rows])
+}
+
 # Free parameters come first in DDS order, followed by inherited CU rows whose zone 1 source is free.
 parameter_updates <- function(mapping, candidate) {
   rows <- mapping$update_rows
-  values <- parameter_candidate_values(mapping, candidate)
-  data.frame(p_name = mapping$midpoint$p_name[rows], value = values[rows])
+  data.frame(p_name = mapping$midpoint$p_name[rows],
+             value = parameter_update_values(mapping, candidate))
 }

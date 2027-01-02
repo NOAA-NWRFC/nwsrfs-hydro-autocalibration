@@ -50,11 +50,14 @@ daily_output <- function(run) {
 # Compare A, B, A against fresh full simulations at the same parameter values.
 # CSV serialization can round the last decimal digits. Compare flows and
 # scores at 1e-10 and keep timestamps, masks and repeated A results exact.
-verify_candidates <- function(basin, model, ctx, candidates, updates) {
+verify_candidates <- function(basin, model, ctx, candidates, updates, update_vals) {
   snapshot <- serialize(model$run, NULL)
+  plan_snapshot <- serialize(ctx$plan, NULL)
   first <- NULL
   for (i in c(1L, 2L, 1L)) {
     updated <- nwsrfsr::update_pars(model$run, updates[[i]])
+    eval_sim <- nwsrfsr::nwsrfs_eval(ctx$plan, update_vals[[i]])
+    expect_identical(eval_sim, updated$sim)
     fresh <- with_stage(basin, function(stage) {
       write_csv_df(parameter_table(ctx$mapping, candidates[[i]]), file.path(stage, "pars_optimal.csv"))
       run_basin_model(basin, basename(stage), shift_sf, forcing)
@@ -84,25 +87,30 @@ verify_candidates <- function(basin, model, ctx, candidates, updates) {
     }
   }
   expect_identical(serialize(model$run, NULL), snapshot)
+  expect_identical(serialize(ctx$plan, NULL), plan_snapshot)
 }
 
-# Time alternating candidates on one baseline. The first two intervals start
-# with formatted updates. The scored path also maps the candidate and aligns
-# simulated values to the prepared scoring rows.
-measure_updates <- function(model, ctx, candidates, updates) {
-  timings <- matrix(NA_real_, nrow = evaluations, ncol = 3L,
-                    dimnames = list(NULL, c("update_ms", "update_daily_ms", "scored_ms")))
+# Time alternating candidates on one baseline. Eval_ms measures the prepared
+# nwsrfs_eval() hot path used by calibration; Update_ms and Update_daily_ms
+# measure update_pars() and sim_to_daily() for comparison; Scored_ms measures
+# the full evaluate_candidate() call (mapping, nwsrfs_eval, precomputed daily
+# aggregation, template fill, and objective evaluation).
+measure_updates <- function(model, ctx, candidates, updates, update_vals) {
+  timings <- matrix(NA_real_, nrow = evaluations, ncol = 4L,
+                    dimnames = list(NULL, c("eval_ms", "update_ms", "update_daily_ms", "scored_ms")))
   for (i in seq_len(evaluations)) {
     j <- 1L + (i - 1L) %% 2L
-    start <- clock()
+    t0 <- clock()
+    eval_sim <- nwsrfsr::nwsrfs_eval(ctx$plan, update_vals[[j]])
+    t1 <- clock()
     updated <- nwsrfsr::update_pars(model$run, updates[[j]])
-    after_update <- clock()
+    t2 <- clock()
     daily_output(updated)
-    after_daily <- clock()
+    t3 <- clock()
     score <- evaluate_candidate(candidates[[j]], ctx)
-    after_score <- clock()
-    stopifnot(is.finite(score))
-    timings[i, ] <- 1000 * c(after_update - start, after_daily - start, after_score - after_daily)
+    t4 <- clock()
+    stopifnot(length(eval_sim) == nrow(model$grid), is.finite(score))
+    timings[i, ] <- 1000 * c(t1 - t0, t2 - t1, t3 - t1, t4 - t3)
   }
   apply(timings, 2L, stats::median)
 }
@@ -137,7 +145,7 @@ measure_controller <- function(basin, workers, run_index) {
 
 benchmark <- function() {
   description <- utils::packageDescription("nwsrfsr")
-  stopifnot(description$Version == "1.1.1")
+  stopifnot(description$Version == "1.1.2")
   root <- tempfile("autocal-benchmark-")
   stopifnot(dir.create(root))
   on.exit(unlink(root, recursive = TRUE, expand = FALSE), add = TRUE)
@@ -145,14 +153,22 @@ benchmark <- function() {
   cat("R:", R.version.string, "\nPlatform:", R.version$platform, "\n")
   cat("OS:", Sys.info()[["sysname"]], Sys.info()[["release"]],
       "logical CPUs:", parallel::detectCores(), "\n")
-  source_ref <- if (!is.null(description$RemoteSha)) description$RemoteSha else description$RemoteUrl
+  source_ref <- if (!is.null(description$RemoteSha)) {
+    description$RemoteSha
+  } else if (!is.null(description$RemoteUrl)) {
+    description$RemoteUrl
+  } else if (!is.null(description$RemotePkgRef)) {
+    description$RemotePkgRef
+  } else {
+    "local"
+  }
   cat("nwsrfsr:", description$Version, "source:", source_ref, "\n")
   cat("POR:", objective, "forcing_adj:", forcing, "shift_sf:", shift_sf,
       "return_inst: TRUE; baseline: midpoint; candidates: 40%,60%\n")
   cat("Initialization and controller repeats:", repeats, "candidate repeats per measurement:",
       evaluations, "DDS --iterations:", budget, "seed:", seed, "workers:",
       paste(worker_counts, collapse = ","), "backend:", backend, "\n")
-  cat("Basin\tSteps\tHours\tInit_ms\tUpdate_ms\tUpdate_daily_ms\tScored_ms\t",
+  cat("Basin\tSteps\tHours\tInit_ms\tEval_ms\tUpdate_ms\tUpdate_daily_ms\tScored_ms\t",
       "Workers\tController_s\tInitial\tAttempts\tRejected\n", sep = "")
 
   for (name in names(basins)) {
@@ -164,7 +180,8 @@ benchmark <- function() {
       setNames(limits$lower + fraction * (limits$upper - limits$lower), limits$name)
     })
     updates <- lapply(candidates, function(candidate) parameter_updates(ctx$mapping, candidate))
-    verify_candidates(basin, model, ctx, candidates, updates)
+    update_vals <- lapply(candidates, function(candidate) parameter_update_values(ctx$mapping, candidate))
+    verify_candidates(basin, model, ctx, candidates, updates, update_vals)
     message(name, ": A/B/A and fresh-run score checks passed")
 
     # Time the mapping, midpoint write, read and model setup together. Score
@@ -174,7 +191,7 @@ benchmark <- function() {
       suppressWarnings(initialize(basin))
       1000 * (clock() - start)
     })
-    per_call <- measure_updates(model, ctx, candidates, updates)
+    per_call <- measure_updates(model, ctx, candidates, updates, update_vals)
 
     # Alternate the order to reduce drift while evaluating the two worker
     # counts on the same machine with matching inputs, seed and DDS budget.
@@ -192,9 +209,10 @@ benchmark <- function() {
       for (field in c("initial", "attempts", "rejected", "score")) {
         stopifnot(length(unique(measurements[, field])) == 1L)
       }
-      cat(sprintf("%s\t%d\t%d\t%.0f\t%.1f\t%.1f\t%.1f\t%s\t%.3f\t%d\t%d\t%d\n",
+      cat(sprintf("%s\t%d\t%d\t%.0f\t%.1f\t%.1f\t%.1f\t%.1f\t%s\t%.3f\t%d\t%d\t%d\n",
                   name, nrow(model$grid), model$dt_hours, stats::median(init),
-                  per_call[["update_ms"]], per_call[["update_daily_ms"]], per_call[["scored_ms"]],
+                  per_call[["eval_ms"]], per_call[["update_ms"]],
+                  per_call[["update_daily_ms"]], per_call[["scored_ms"]],
                   key, stats::median(measurements[, "seconds"]), measurements[1L, "initial"],
                   measurements[1L, "attempts"], measurements[1L, "rejected"]))
     }

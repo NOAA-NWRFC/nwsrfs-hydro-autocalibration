@@ -559,11 +559,71 @@ test_that("Candidate boundary rejects a verified model constraint and propagates
   expect_error(reject_model_candidate(simpleError("unexpected failure")), "unexpected failure")
   expect_error(dds_trial(evaluate_candidate, p[-1L], ctx = ctx), "candidate value")
   bad <- ctx
-  bad$baseline["area_elev"] <- list(NULL)
-  expect_error(dds_trial(evaluate_candidate, p, ctx = bad), "requires area-elevation data")
+  bad$plan <- NULL
+  expect_error(dds_trial(evaluate_candidate, p, ctx = bad), "nwsrfs_plan")
+  bad_plan <- ctx
+  bad_plan$plan$cand_target_idx <- integer(0L)
+  expect_error(dds_trial(evaluate_candidate, p, ctx = bad_plan), "must match length")
   # Even the same message from user objective code is a fatal objective error.
   ctx$objective <- function(daily, inst) stop(reason)
   expect_error(dds_trial(evaluate_candidate, p, ctx = ctx), "talr.*strictly positive")
+})
+
+test_that("Precomputed daily aggregator matches sim_to_daily across all modes and catches mismatches", {
+  # Direct 24-hour aggregation
+  grid_24 <- data.frame(year = 2000L, month = 1L, day = 1:4, hour = 0L)
+  sim_24 <- c(10, 20, 30, 40)
+  ref_24 <- data.frame(sim_cfs = sim_24)
+  agg_24 <- prepare_daily_aggregator(
+    list(sim = sim_24, localflow_logic = TRUE, .return_inst = TRUE),
+    grid_24, 24L, 1:4, 2:4, ref_24
+  )
+  expect_identical(agg_24$mode, "direct")
+  expect_identical(aggregate_daily_sim(c(1, 2, 3, 4), agg_24), c(2, 3, 4))
+
+  # Subdaily trapezoid (6-hour instantaneous with midnight)
+  grid_6 <- data.frame(
+    year = 2000L,
+    month = 1L,
+    day = c(rep(1L, 4L), rep(2L, 4L), 3L),
+    hour = c(0L, 6L, 12L, 18L, 0L, 6L, 12L, 18L, 0L)
+  )
+  sim_6 <- c(10, 20, 30, 40, 50, 60, 70, 80, 90)
+  ref_6 <- nwsrfsr::sim_to_daily(sim_6, obs = FALSE, ts = grid_6, spinup_years = 0L)
+  agg_trap <- prepare_daily_aggregator(
+    list(sim = sim_6, localflow_logic = TRUE, .return_inst = TRUE),
+    grid_6, 6L, c(1L, 5L), 1:2, ref_6
+  )
+  expect_identical(agg_trap$mode, "trapezoid")
+  expect_identical(aggregate_daily_sim(sim_6, agg_trap), ref_6$sim_cfs)
+
+  # Period-average subdaily (unweighted mean of k samples)
+  ref_mean <- data.frame(sim_cfs = c(mean(sim_6[1:4]), mean(sim_6[5:8])))
+  agg_mean <- prepare_daily_aggregator(
+    list(sim = sim_6, localflow_logic = TRUE, .return_inst = FALSE),
+    grid_6, 6L, c(1L, 5L), 1:2, ref_mean
+  )
+  expect_identical(agg_mean$mode, "mean")
+  expect_identical(aggregate_daily_sim(sim_6, agg_mean), ref_mean$sim_cfs)
+
+  # Empty calibration row selection
+  agg_empty <- prepare_daily_aggregator(
+    list(sim = sim_6, localflow_logic = TRUE, .return_inst = TRUE),
+    grid_6, 6L, c(1L, 5L), integer(0L), ref_6
+  )
+  expect_identical(agg_empty$mode, "empty")
+  expect_identical(aggregate_daily_sim(sim_6, agg_empty), numeric(0L))
+
+  # Reference mismatch must fail immediately at context setup
+  bad_ref <- ref_6
+  bad_ref$sim_cfs[1L] <- bad_ref$sim_cfs[1L] + 1
+  expect_error(
+    prepare_daily_aggregator(
+      list(sim = sim_6, localflow_logic = TRUE, .return_inst = TRUE),
+      grid_6, 6L, c(1L, 5L), 1:2, bad_ref
+    ),
+    "does not match"
+  )
 })
 
 test_that("EDDS aggregates losing chains and preserves seeded traces across worker backends", {

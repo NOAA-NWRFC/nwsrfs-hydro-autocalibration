@@ -7,7 +7,7 @@ Rscript -e 'renv::restore()'
 Rscript benchmarks/benchmark-autocalibration.R
 ```
 
-The script uses base R and the pinned `nwsrfsr` 1.1.1. It copies all eight example basins into a temporary directory, prints tab-separated results to stdout, and removes the copies on exit. The default workload uses the full basin records, three initialization and controller repeats per configuration, and 12 calls per candidate measurement. The controller runs use a short DDS budget of `--iterations 12` with one and two workers.
+The script uses base R and the pinned `nwsrfsr` 1.1.2. It copies all eight example basins into a temporary directory, prints tab-separated results to stdout, and removes the copies on exit. The default workload uses the full basin records, three initialization and controller repeats per configuration, and 12 calls per candidate measurement. The controller runs use a short DDS budget of `--iterations 12` with one and two workers.
 
 ## Settings and correctness checks
 
@@ -17,28 +17,29 @@ Before timing each basin, the script evaluates A, B, then A again against an imm
 
 ## Measured results
 
-These measurements used an Apple M1 Max with 32 GiB of memory and 10 logical CPUs, running macOS arm64 (Darwin 27.0.0). Local R was 4.6.1 (`aarch64-apple-darwin23`). The installed `nwsrfsr` was the lockfile's 1.1.1 source revision `5f65bc791f1fff420b1ab4cc19fa1dceb694c64e`. Both worker counts used FORK.
+These measurements used an Apple M5 with 32 GiB of memory and 10 logical CPUs, running macOS arm64 (Darwin 25.5.0). Local R was 4.6.2 (`aarch64-apple-darwin23`). The installed `nwsrfsr` was the lockfile's 1.1.2 pre-release tarball (`nwsrfsr-1.1.2-rc1`, built from `nwsrfs-hydro-models` commit `b9ffc45e20ca5c1034ed3ad54596db921d029b89`). Both worker counts used FORK.
 
 ### Initialization and candidate evaluation
 
 All times are median elapsed milliseconds.
 
-- **Initialization** covers reading the parameter files, building the mapping, writing the midpoint CSV, opening the full model and removing the temporary stage. Observation alignment and objective preflight are outside this interval.
+- **Initialization** covers reading the parameter files, building the mapping, writing the midpoint CSV, opening the full model and removing the temporary stage. Observation alignment, plan preparation and objective preflight are outside this interval.
+- **Prepared eval** covers `nwsrfs_eval()` on the prepared `nwsrfs_plan` with positional parameter values (the hot-path model call used by calibration).
 - **Update** covers `update_pars()` with prepared parameter updates. **Update + daily** also includes `sim_to_daily(..., obs = FALSE, spinup_years = 0L)`.
-- **Scored evaluation** covers candidate mapping, the model update, daily aggregation, filling the prepared scoring rows and evaluating the objective. The three candidate columns use an existing in-memory baseline and exclude worker startup and file output.
+- **Scored evaluation** covers candidate mapping, `nwsrfs_eval()`, precomputed complete-day aggregation matching `sim_to_daily()`, filling the prepared scoring rows and evaluating the objective. All four candidate columns use an existing in-memory baseline/plan and exclude worker startup and file output.
 
-Scored evaluations are timed in separate calls. Small differences between their median and the update-plus-daily median can reflect sampling and runtime variability.
+Scored evaluations are timed in separate calls. Small differences between their median and the prepared-eval median reflect mapping, precomputed daily aggregation, objective evaluation and runtime variability (0.5–1.5 ms overhead across all eight basins).
 
-| Basin | Steps | Timestep (hours) | Initialization | Update | Update + daily | Scored evaluation |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| DSBT2 | 73052 | 3 | 193 | 65.0 | 101.0 | 102.0 |
-| FSSO3 | 62820 | 6 | 194 | 73.5 | 121.0 | 131.0 |
-| NRKW1 | 62820 | 6 | 522 | 180.0 | 258.5 | 255.5 |
-| SAKW1 | 62820 | 6 | 401 | 160.5 | 237.5 | 238.5 |
-| SFLN2 | 62828 | 6 | 434 | 215.5 | 267.5 | 275.5 |
-| WCHW1 | 62820 | 6 | 310 | 119.5 | 167.0 | 170.0 |
-| WGCM8 | 62820 | 6 | 278 | 115.0 | 161.5 | 163.5 |
-| SNAI1 | 62828 | 6 | 124 | 32.0 | 78.0 | 79.0 |
+| Basin | Steps | Timestep (hours) | Initialization | Prepared eval | Update | Update + daily | Scored evaluation |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DSBT2 | 73052 | 3 | 87 | 9.0 | 10.0 | 30.0 | 10.0 |
+| FSSO3 | 62820 | 6 | 79 | 11.5 | 13.0 | 41.0 | 12.0 |
+| NRKW1 | 62820 | 6 | 257 | 27.5 | 29.0 | 78.0 | 29.0 |
+| SAKW1 | 62820 | 6 | 162 | 28.0 | 31.0 | 79.0 | 29.5 |
+| SFLN2 | 62828 | 6 | 213 | 32.0 | 34.0 | 62.0 | 32.0 |
+| WCHW1 | 62820 | 6 | 141 | 25.5 | 26.5 | 54.0 | 26.5 |
+| WGCM8 | 62820 | 6 | 139 | 21.0 | 22.0 | 49.0 | 22.0 |
+| SNAI1 | 62828 | 6 | 58 | 2.0 | 2.0 | 32.0 | 2.5 |
 
 ### Short controller runs
 
@@ -50,14 +51,16 @@ Every timed run accepted the first initial draw and recorded zero rejections. Th
 
 | Basin | One worker (s) | Two workers (s) |
 | --- | ---: | ---: |
-| DSBT2 | 3.115 | 3.192 |
-| FSSO3 | 3.321 | 3.397 |
-| NRKW1 | 6.089 | 6.138 |
-| SAKW1 | 5.621 | 5.745 |
-| SFLN2 | 6.057 | 6.129 |
-| WCHW1 | 4.309 | 4.344 |
-| WGCM8 | 4.215 | 4.287 |
-| SNAI1 | 2.479 | 2.517 |
+| DSBT2 | 1.639 | 1.680 |
+| FSSO3 | 1.586 | 1.620 |
+| NRKW1 | 2.202 | 2.222 |
+| SAKW1 | 2.120 | 2.190 |
+| SFLN2 | 2.242 | 2.309 |
+| WCHW1 | 1.945 | 2.003 |
+| WGCM8 | 1.902 | 1.939 |
+| SNAI1 | 1.414 | 1.394 |
+
+For reference, the earlier `nwsrfsr` 1.1.1 baseline (Apple M1 Max, R 4.6.1, using `update_pars()` + `sim_to_daily()` on every candidate) measured 79.0–275.5 ms per scored evaluation and 2.479–6.138 s for the same short controller runs. On the same Apple M5 machine above, moving from `update_pars()` + `sim_to_daily()` to `nwsrfs_eval()` + precomputed daily aggregation reduces scored evaluation time by 1.9×–12.8× (`SFLN2` 62.0 → 32.0 ms, `FSSO3` 41.0 → 12.0 ms, `SNAI1` 32.0 → 2.5 ms).
 
 ## Scope of the measurements
 

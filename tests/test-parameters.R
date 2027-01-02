@@ -80,8 +80,11 @@ test_that("Parameter mapping reports malformed identifiers, defaults, bounds, an
   map <- build_parameter_map(defaults, transform(limits, lower = 3))
   expect_identical(parameter_table(map)$value, c(3, 5, 12))
   expect_identical(parameter_updates(map, 3), data.frame(p_name = "a_Z-1", value = 3))
+  expect_identical(parameter_update_values(map, 3), 3)
+  expect_true(is.null(names(parameter_update_values(map, c("a_Z-1" = 3)))))
   for (candidate in list(c(a = 3), c(2, 3), NA_real_, Inf, "3", matrix(3))) {
     expect_error(parameter_updates(map, candidate), "finite candidate.*pars_limits.csv order")
+    expect_error(parameter_update_values(map, candidate), "finite candidate.*pars_limits.csv order")
   }
   max_value <- .Machine$double.xmax
   map <- build_parameter_map(defaults, transform(limits, lower = max_value, upper = max_value))
@@ -89,6 +92,7 @@ test_that("Parameter mapping reports malformed identifiers, defaults, bounds, an
   fixed <- build_parameter_map(defaults, limits[FALSE, ])
   expect_identical(parameter_table(fixed)$value, defaults$value)
   expect_identical(parameter_updates(fixed, numeric()), data.frame(p_name = character(), value = numeric()))
+  expect_identical(parameter_update_values(fixed, numeric()), numeric())
 })
 
 test_that("SFLN2 inherits zone 1 values and exports independent CU parameters", {

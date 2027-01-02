@@ -41,9 +41,62 @@ candidate_flow_template <- function(grid, mask, observations) {
   list(rows = rows, template = template)
 }
 
+# Precompute the complete-day aggregation indices matching nwsrfsr::sim_to_daily()
+# for the calibration daily rows only, and verify once against baseline$sim.
+prepare_daily_aggregator <- function(baseline, grid, dt_hours, start_index, rows, reference_daily) {
+  starts <- start_index[rows]
+  n_rows <- length(starts)
+  if (n_rows == 0L) {
+    agg <- list(mode = "empty", n = 0L, k = 0L, idx = integer(0L))
+  } else if (dt_hours == 24L) {
+    agg <- list(mode = "direct", n = n_rows, k = 1L, idx = as.integer(starts))
+  } else {
+    k <- as.integer(24L %/% dt_hours)
+    is_inst_local <- !identical(baseline$.return_inst, FALSE)
+    is_inst_outlet <- if (!isTRUE(baseline$localflow_logic)) TRUE else is_inst_local
+    if (isTRUE(is_inst_outlet) && any(grid$hour == 0L)) {
+      agg <- list(
+        mode = "trapezoid",
+        n = n_rows,
+        k = k,
+        idx = outer(as.integer(starts), seq.int(0L, k), "+")
+      )
+    } else {
+      agg <- list(
+        mode = "mean",
+        n = n_rows,
+        k = k,
+        idx = outer(as.integer(starts), seq.int(0L, k - 1L), "+")
+      )
+    }
+  }
+  expected <- as.double(reference_daily$sim_cfs[rows])
+  actual <- aggregate_daily_sim(baseline$sim, agg)
+  if (!identical(is.na(actual), is.na(expected)) ||
+      (length(actual) > 0L && !isTRUE(all.equal(actual, expected, tolerance = 1e-12)))) {
+    stop("Precomputed daily aggregation does not match nwsrfsr::sim_to_daily().", call. = FALSE)
+  }
+  agg
+}
+
+aggregate_daily_sim <- function(sim, agg) {
+  if (agg$mode == "empty") return(numeric(0L))
+  if (agg$mode == "direct") return(as.double(sim[agg$idx]))
+  if (agg$mode == "trapezoid") {
+    k <- agg$k
+    samples <- matrix(as.double(sim[agg$idx]), nrow = agg$n, ncol = k + 1L)
+    return((0.5 * samples[, 1L] +
+              rowSums(samples[, 2L:k, drop = FALSE], na.rm = FALSE) +
+              0.5 * samples[, k + 1L]) / k)
+  }
+  samples <- matrix(as.double(sim[agg$idx]), nrow = agg$n, ncol = agg$k)
+  rowMeans(samples, na.rm = FALSE)
+}
+
 # Prepare a scoring context from the controller's initialized model. Observation
-# cleanup and fold discovery happen once here. Workers can reuse the context
-# without accessing basin files or changing the baseline between candidates.
+# cleanup, model plan preparation, daily aggregation indexing, and fold discovery
+# happen once here. Workers can reuse the context without accessing basin files
+# or changing the baseline between candidates.
 prepare_candidate_context <- function(model, basin_dir, obj_fun, obj_funs_env, fold = NULL) {
   basin <- basename(basin_dir)
   objective <- obj_funs_env[[paste0(obj_fun, "_obj")]]
@@ -51,11 +104,13 @@ prepare_candidate_context <- function(model, basin_dir, obj_fun, obj_funs_env, f
 
   baseline <- model$run
   mapping <- model$mapping
-  missing <- setdiff(mapping$midpoint$p_name[mapping$update_rows], baseline$pars$p_name)
+  update_names <- mapping$midpoint$p_name[mapping$update_rows]
+  missing <- setdiff(update_names, baseline$pars$p_name)
   if (length(missing)) {
     stop("Basin ", basin, ": candidate parameters missing from the baseline: ",
          paste(missing, collapse = ", "), call. = FALSE)
   }
+  plan <- nwsrfsr::nwsrfs_prepare(baseline, par_names = update_names)
   daily <- nwsrfsr::sim_to_daily(baseline, obs = FALSE, spinup_years = 0L)
   obs_daily <- clean_observed_outlet(baseline$daily_flow, basin,
                                     file.path(basin_dir, paste0("flow_daily_", basin, ".csv")))
@@ -65,18 +120,22 @@ prepare_candidate_context <- function(model, basin_dir, obj_fun, obj_funs_env, f
   masks <- derive_scoring_masks(model$grid, model$dt_hours, daily$date, baseline,
                                 obs_daily, obs_inst, fold_keys, obj_fun)
   day_cols <- c("year", "month", "day")
-  list(baseline = baseline, mapping = mapping, objective = objective, objective_name = obj_fun,
-       masks = masks, basin = basin,
-       daily = candidate_flow_template(daily[day_cols], masks$daily, obs_daily),
+  daily_ctx <- candidate_flow_template(daily[day_cols], masks$daily, obs_daily)
+  daily_ctx$aggregator <- prepare_daily_aggregator(
+    baseline, model$grid, model$dt_hours, masks$daily$start_index, daily_ctx$rows, daily
+  )
+  list(baseline = baseline, plan = plan, mapping = mapping, objective = objective,
+       objective_name = obj_fun, masks = masks, basin = basin,
+       daily = daily_ctx,
        instantaneous = if (is.null(obs_inst)) NULL else
          candidate_flow_template(model$grid, masks$instantaneous, obs_inst))
 }
 
 # Candidate rejections and accounting
 
-# nwsrfsr 1.1.1 reports parameter-domain errors as plain errors. Match the
+# nwsrfsr reports parameter-domain errors as plain errors. Match the
 # verified messages exactly so a missing input or a failed package invariant
-# still stops calibration. This is used only around an initialized model update.
+# still stops calibration. This is used only around an initialized model evaluation.
 reject_model_candidate <- function(error) {
   reason <- conditionMessage(error)
   known_constraints <- c(
@@ -156,20 +215,19 @@ initialize_dds_best <- function(fn, p_bounds, t_iter, basin, seed, ...) {
        call. = FALSE)
 }
 
-# Score a single DDS candidate against the original midpoint run. The package
+# Score a single DDS candidate against the prepared model plan. The package
 # applies the retained timing and forcing options and returns the final outlet.
 # return_flow provides the calibration daily table used by progress and winner checks.
 evaluate_candidate <- function(candidate, ctx, return_flow = FALSE) {
-  updates <- parameter_updates(ctx$mapping, candidate)
-  run <- tryCatch(nwsrfsr::update_pars(ctx$baseline, updates), error = reject_model_candidate)
-  daily <- nwsrfsr::sim_to_daily(run, obs = FALSE, spinup_years = 0L)
+  values <- parameter_update_values(ctx$mapping, candidate)
+  sim <- tryCatch(nwsrfsr::nwsrfs_eval(ctx$plan, values), error = reject_model_candidate)
   results_daily <- ctx$daily$template
-  results_daily$sim_flow_cfs <- daily$sim_cfs[ctx$daily$rows]
+  results_daily$sim_flow_cfs <- aggregate_daily_sim(sim, ctx$daily$aggregator)
   if (isTRUE(return_flow)) return(results_daily)
 
   results_inst <- ctx$instantaneous$template
   if (!is.null(results_inst)) {
-    results_inst$sim_flow_cfs <- run$sim[ctx$instantaneous$rows]
+    results_inst$sim_flow_cfs <- sim[ctx$instantaneous$rows]
   }
   score <- ctx$objective(results_daily, results_inst)
   c(obj_fun = validate_objective_score(score, require_finite = FALSE))
@@ -285,9 +343,15 @@ ep_dds <- function(ctx, p_bounds, t_iter = 1000L, n_cores = 4L, r = 0.2,
   assign(".Random.seed", master_stream, envir = .GlobalEnv)
 
   # Ship the model context once. Each worker loads and binds its own objective
-  # so the context carries no master-side function environment.
+  # so the context carries no master-side function environment, and drop the
+  # full baseline/observation tables that workers never read during nwsrfs_eval().
   ctx_ship <- ctx
   ctx_ship$objective <- NULL
+  ctx_ship$baseline <- NULL
+  if (inherits(ctx_ship$plan, "nwsrfs_plan")) {
+    ctx_ship$plan$daily_flow <- NULL
+    ctx_ship$plan$inst_flow <- NULL
+  }
   parallel::clusterCall(my_cluster, initialize_edds_worker, r_dir, ctx_ship)
 
   # Step 2: Establish a finite incumbent on the master stream before logging.

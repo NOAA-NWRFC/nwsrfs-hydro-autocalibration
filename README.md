@@ -18,16 +18,16 @@ This repository contains the Northwest River Forecast Center (NWRFC) autocalibra
 
 ## Installation
 
-Use R 4.6.2, the version recorded in [renv.lock](renv.lock). The workflow uses `nwsrfsr` 1.1.1 from the `v1.1.1` GitHub release tarball (built from commit `5f65bc791f1fff420b1ab4cc19fa1dceb694c64e`) and `renv` 1.2.4. Have the R build tools for your platform available, including a Fortran compiler, if the pinned package must be built from source.
+Use R 4.6.2, the version recorded in [renv.lock](renv.lock). The workflow uses `nwsrfsr` 1.1.2 from the `nwsrfsr-1.1.2-rc1` GitHub pre-release tarball (built from `nwsrfs-hydro-models` commit `b9ffc45e20ca5c1034ed3ad54596db921d029b89`) and `renv` 1.2.4. Have the R build tools for your platform available, including a Fortran compiler, if the pinned package must be built from source.
 
 ```bash
 git clone https://github.com/NOAA-NWRFC/nwsrfs-hydro-autocalibration.git
 cd nwsrfs-hydro-autocalibration
 Rscript -e "renv::restore()"
-Rscript -e 'stopifnot(packageVersion("nwsrfsr") == "1.1.1"); renv::status()'
+Rscript -e 'stopifnot(packageVersion("nwsrfsr") == "1.1.2"); renv::status()'
 ```
 
-The project startup file bootstraps `renv` if needed. Restore uses the frozen Posit Package Manager snapshot for repository packages and downloads the pinned `nwsrfsr` 1.1.1 source tarball from the [v1.1.1 GitHub release](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/releases/tag/v1.1.1). Run the examples with project startup enabled so they use the restored library.
+The project startup file bootstraps `renv` if needed. Restore uses the frozen Posit Package Manager snapshot for repository packages and downloads the pinned `nwsrfsr` 1.1.2 source tarball from the [nwsrfsr-1.1.2-rc1 GitHub pre-release](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/releases/tag/nwsrfsr-1.1.2-rc1) (to be switched to CRAN once `nwsrfsr` 1.1.2 is published). Run the examples with project startup enabled so they use the restored library.
 
 For the published 2026 JAWRA workflow, use the `paper-submission` tag. Changes to warmup scoring, CONSUSE aggregation, and model inputs can change calibrated parameters in the archival workflow. Earlier version comparisons and their scope are recorded in [ARCHIVAL_NOTES.md](ARCHIVAL_NOTES.md).
 
@@ -142,7 +142,7 @@ Refer to the example basins under `runs/` for the expected directory structure a
 
 - `nwsrfsr` reads the original basin inputs, detects the active components, and infers the timestep from the forcing or upstream records. Supply a complete, regularly spaced grid with exact agreement across zones and reaches. Correct gaps or mismatched timestamps in the source data before running. The workflow passes these records through without filling, trimming, or shifting their timestamps.
 - Each row in `pars_default.csv` has a unique identifier formed as `name_zone`. Each `pars_limits.csv` entry must match exactly one identifier, with finite bounds and `lower <= upper`. Inclusion in the limits file makes a parameter eligible for optimization. Free parameters start at the midpoint for initialization, regardless of the placeholder in the defaults file. Fixed values come from the defaults file.
-- Each CONSUSE zone inherits the corresponding zone 1 parameters, including scalar SAC `peadj`. The CU zone keeps its own area, monthly SAC `peadj_01` through `peadj_12`, and CONSUSE parameters. Omit inherited rows from `pars_limits.csv`. With `nwsrfsr` 1.1.1, use CU zone IDs ending in `-CU`, such as `SFLN2-CU`. Calibration and replay stop if CONSUSE rows are present but the package fails to activate the component, as with numbered names such as `SFLN2-CU1`.
+- Each CONSUSE zone inherits the corresponding zone 1 parameters, including scalar SAC `peadj`. The CU zone keeps its own area, monthly SAC `peadj_01` through `peadj_12`, and CONSUSE parameters. Omit inherited rows from `pars_limits.csv`. With `nwsrfsr` 1.1.2, use CU zone IDs ending in `-CU`, such as `SFLN2-CU`. Calibration and replay stop if CONSUSE rows are present but the package fails to activate the component, as with numbered names such as `SFLN2-CU1`.
 - Keep supplied UH ordinates (`uh_0`, `uh_1`, and so on) in the defaults file. Limits for these ordinates are rejected for both individual and shared UHs. Gamma UH parameters can be calibrated.
 
 ### Observation cleanup and scoring

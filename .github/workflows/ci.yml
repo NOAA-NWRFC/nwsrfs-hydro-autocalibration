@@ -40,7 +40,7 @@ jobs:
       - name: Report the environment
         shell: bash
         run: |
-          Rscript -e 'stopifnot(as.character(packageVersion("nwsrfsr")) == "1.1.1"); sessionInfo(); cat("cores:", parallel::detectCores(), "\n")'
+          Rscript -e 'stopifnot(as.character(packageVersion("nwsrfsr")) == "1.1.2"); sessionInfo(); cat("cores:", parallel::detectCores(), "\n")'
 
       # Check cluster startup separately so a worker failure points to the
       # backend instead of whichever calibration happened to run first.
