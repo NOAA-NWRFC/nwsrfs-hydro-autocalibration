@@ -18,7 +18,7 @@ This repository contains the Northwest River Forecast Center (NWRFC) autocalibra
 
 ## Installation
 
-Use R 4.6.2, the version recorded in [renv.lock](renv.lock). The workflow uses `nwsrfsr` 1.1.2 from the `nwsrfsr-1.1.2-rc1` GitHub pre-release tarball (built from `nwsrfs-hydro-models` commit `b9ffc45e20ca5c1034ed3ad54596db921d029b89`) and `renv` 1.2.4. Have the R build tools for your platform available, including a Fortran compiler, if the pinned package must be built from source.
+Use R 4.6.2, the version recorded in [renv.lock](renv.lock). The workflow uses `nwsrfsr` 1.1.2 from the `nwsrfsr-1.1.2-rc2` GitHub pre-release tarball (built from `nwsrfs-hydro-models` commit `f467992f79679dd608a81c695fd36585035e5d1a`) and `renv` 1.2.4. Have the R build tools for your platform available, including a Fortran compiler, if the pinned package must be built from source.
 
 ```bash
 git clone https://github.com/NOAA-NWRFC/nwsrfs-hydro-autocalibration.git
@@ -27,7 +27,7 @@ Rscript -e "renv::restore()"
 Rscript -e 'stopifnot(packageVersion("nwsrfsr") == "1.1.2"); renv::status()'
 ```
 
-The project startup file bootstraps `renv` if needed. Restore uses the frozen Posit Package Manager snapshot for repository packages and downloads the pinned `nwsrfsr` 1.1.2 source tarball from the [nwsrfsr-1.1.2-rc1 GitHub pre-release](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/releases/tag/nwsrfsr-1.1.2-rc1) (to be switched to CRAN once `nwsrfsr` 1.1.2 is published). Run the examples with project startup enabled so they use the restored library.
+The project startup file bootstraps `renv` if needed. Restore uses the frozen Posit Package Manager snapshot for repository packages and downloads the pinned `nwsrfsr` 1.1.2 source tarball from the [nwsrfsr-1.1.2-rc2 GitHub pre-release](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/releases/tag/nwsrfsr-1.1.2-rc2) (to be switched to CRAN once `nwsrfsr` 1.1.2 is published). Run the examples with project startup enabled so they use the restored library.
 
 For the published 2026 JAWRA workflow, use the `paper-submission` tag. Changes to warmup scoring, CONSUSE aggregation, and model inputs can change calibrated parameters in the archival workflow. Earlier version comparisons and their scope are recorded in [ARCHIVAL_NOTES.md](ARCHIVAL_NOTES.md).
 

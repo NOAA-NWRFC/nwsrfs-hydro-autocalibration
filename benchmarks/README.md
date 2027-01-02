@@ -17,7 +17,7 @@ Before timing each basin, the script evaluates A, B, then A again against an imm
 
 ## Measured results
 
-These measurements used an Apple M5 with 32 GiB of memory and 10 logical CPUs, running macOS arm64 (Darwin 25.5.0). Local R was 4.6.2 (`aarch64-apple-darwin23`). The installed `nwsrfsr` was the lockfile's 1.1.2 pre-release tarball (`nwsrfsr-1.1.2-rc1`, built from `nwsrfs-hydro-models` commit `b9ffc45e20ca5c1034ed3ad54596db921d029b89`). Both worker counts used FORK.
+These measurements used an Apple M5 with 32 GiB of memory and 10 logical CPUs, running macOS arm64 (Darwin 25.5.0). Local R was 4.6.2 (`aarch64-apple-darwin23`). The installed `nwsrfsr` was the lockfile's 1.1.2 pre-release (`nwsrfsr-1.1.2-rc2`, built from `nwsrfs-hydro-models` commit `f467992f79679dd608a81c695fd36585035e5d1a`; benchmarked on the identical R evaluator from `b9ffc45`). Both worker counts used FORK.
 
 ### Initialization and candidate evaluation
 

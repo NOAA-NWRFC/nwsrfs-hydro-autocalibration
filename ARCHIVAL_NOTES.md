@@ -2,7 +2,7 @@
 
 This document records the refactoring, dependency reduction, bug fixes, optimizations, and validation completed to prepare `nwsrfs-hydro-autocalibration` for a low-maintenance archival state as calibration functionality transitions to the R ([nwsrfsr](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfsr)) and Python ([nwsrfspy](https://github.com/NOAA-NWRFC/nwsrfs-hydro-models/tree/main/nwsrfspy)) packages.
 
-Sections 1–5 record the earlier dependency reduction, fixes, benchmarks, and validation. The current workflow uses the pinned `nwsrfsr` 1.1.2 pre-release (`nwsrfsr-1.1.2-rc1`) and updated basin inputs. For current usage, see the [README](README.md), and for the scope of the latest verification, see [section 6](#6-workflow-with-the-pinned-nwsrfsr-112).
+Sections 1–5 record the earlier dependency reduction, fixes, benchmarks, and validation. The current workflow uses the pinned `nwsrfsr` 1.1.2 pre-release (`nwsrfsr-1.1.2-rc2`) and updated basin inputs. For current usage, see the [README](README.md), and for the scope of the latest verification, see [section 6](#6-workflow-with-the-pinned-nwsrfsr-112).
 
 ## 1. Dependency and License Audit
 
@@ -107,7 +107,7 @@ In the earlier plotting refactor, all 7 figures in [R/plots.R](R/plots.R) (`objf
 
 ## 6. Workflow with the pinned nwsrfsr 1.1.2
 
-The [lockfile](renv.lock) targets R 4.6.2, `renv` 1.2.4, and `nwsrfsr` 1.1.2 from the `nwsrfsr-1.1.2-rc1` GitHub pre-release tarball (built from `nwsrfs-hydro-models` commit `b9ffc45e20ca5c1034ed3ad54596db921d029b89`; planned to move to CRAN once `nwsrfsr` 1.1.2 is released). Use the [restore instructions](README.md#installation) and [smoke workflow](README.md#example-workflow) to reproduce the archival setup. General CRAN installs may select a different model release.
+The [lockfile](renv.lock) targets R 4.6.2, `renv` 1.2.4, and `nwsrfsr` 1.1.2 from the `nwsrfsr-1.1.2-rc2` GitHub pre-release tarball (built from `nwsrfs-hydro-models` commit `f467992f79679dd608a81c695fd36585035e5d1a`; planned to move to CRAN once `nwsrfsr` 1.1.2 is released). Use the [restore instructions](README.md#installation) and [smoke workflow](README.md#example-workflow) to reproduce the archival setup. General CRAN installs may select a different model release.
 
 In [R/optimizer.R](R/optimizer.R) and [R/parameters.R](R/parameters.R), `prepare_candidate_context()` builds an immutable `nwsrfsr::nwsrfs_prepare()` plan bound to the free and inherited-CU update rows plus a precomputed complete-day aggregation index verified once against `nwsrfsr::sim_to_daily(baseline)`. Each candidate evaluation calls `nwsrfsr::nwsrfs_eval()` with positional numeric values and aggregates only the calibration daily rows, avoiding per-candidate `nwsrfs_run` reconstruction and repeated `sim_to_daily()` data-frame merges while remaining bit-for-bit identical to `update_pars()` + `sim_to_daily()`. Worker processes receive the slimmed `nwsrfs_plan` without the full baseline or raw observation tables.
 
